@@ -106,23 +106,20 @@ assistant
 )
 
 def generate_answer_with_llama3(query, snippets):
-    """Generates an answer using the Llama3 model.
+    from langchain_community.llms import Ollama
     
-    Args:
-        query (str): The user's query.
-        snippets (list): The context snippets.
+    llm = Ollama(model="llama3.1:8b")
+    
+    prompt = f"""Aşağıdaki bağlama dayanarak soruyu yanıtla:
 
-    Returns:
-        dict: The response from the model.
-    """
-    context = "\n\n".join(snippets)
-    chain = prompt | structured_llm
-    response = chain.invoke({
-        "question": query,
-        "context": context
-    })
-    return response
+Bağlam: {snippets}
 
+Soru: {query}
+
+Detaylı yanıt:"""
+    
+    response = llm.invoke(prompt)
+    return {"answer": response.strip()}
 def answer_query(data, query, top_n=5):
     """Answers a query based on the extracted data.
     
