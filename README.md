@@ -1,7 +1,40 @@
-# PDF Query Assistant
+balancing clarity with personality.
 
-This project implements a smart assistant to query PDF documents and provide detailed answers using the Llama3 model from the LangChain experimental library. The assistant extracts relevant text snippets from the PDFs and generates structured responses based on the user's query.
+*“I asked my AI to summarize a 200-page PDF. It replied, ‘How much time do you have?’”*  
 
+# 📚 Llama3 PDF Chat  
+
+A lightweight assistant that lets you **chat with your PDFs**  powered by **Llama3** via **LangChain’s experimental tools**.  
+
+Just drop your PDFs in a folder, ask a question, and get detailed, structured answers with citations from the text.  
+
+🔗 **Repo:** https://github.com/GhoshSrinjoy/Llama3_pdf_chat  
+
+---
+
+## Executive Summary  
+
+This project connects **local document retrieval** with the **Llama3 model** from **Ollama**, creating an offline-capable RAG-style chatbot.  
+
+Here’s what it does:  
+1. Reads and parses all PDFs in a given folder  
+2. Embeds and stores the text for retrieval  
+3. Runs your query through Llama3 for context-aware answers  
+4. Returns structured responses grounded in the actual documents  
+
+It’s perfect for research, technical documentation, or just exploring your own data  no APIs, no OpenAI key, no upload needed.  
+
+---
+
+## Methodology  
+
+### 🧠 Pipeline Overview  
+1. **PDF Parsing**  Extracts text chunks from all files in the chosen directory  
+2. **Embedding & Retrieval**  Builds semantic indexes using LangChain tools  
+3. **Model Querying**  Uses **Llama3 (via Ollama)** to interpret questions and synthesize answers  
+4. **Structured Response Generation**  Returns clean, readable output with relevant snippets  
+
+Everything happens **locally**. No cloud dependencies, no token limits beyond your own hardware.
 ## Prerequisites
 
 - Python 3.10+
