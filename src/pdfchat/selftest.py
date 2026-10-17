@@ -1,5 +1,6 @@
 """End-to-end check for CI and installers: engine, worker process and GUI, all offscreen."""
 
+import importlib
 import json
 import os
 import platform
@@ -93,6 +94,11 @@ def _check_operations(path: Path, workdir: Path) -> dict:
     from pdfchat.core.engine.pymupdf_engine import PyMuPDFEngine
 
     ops.load_all()
+    for package, folder in (("pptx", "oxml"), ("pptx", "shapes"), ("docx", "parts")):
+        # These libraries reach their templates through "<folder>/../templates".
+        base = os.path.dirname(importlib.import_module(package).__file__)
+        if not os.path.isdir(os.path.join(base, folder, "..", "templates")):
+            raise RuntimeError(f"{package} can't find its templates from {folder}")
     expected = {"annots.add", "export.docx", "export.pptx", "certify.sign", "ocr.status"}
     if missing := sorted(expected - set(ops.OPERATIONS)):
         raise RuntimeError(f"operations failed to load: {', '.join(missing)}")

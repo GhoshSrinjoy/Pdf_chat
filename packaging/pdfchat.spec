@@ -1,6 +1,7 @@
 # PyInstaller build: one folder holding the desktop app and the command-line tools.
 #   uv run pyinstaller packaging/pdfchat.spec --noconfirm
 # Output: dist/pdfchat/ (plus dist/PDF Chat.app on macOS).
+import importlib
 import sys
 from pathlib import Path
 
@@ -32,6 +33,12 @@ def unwanted(dest):
 
 # The OCR add-on runs this module in its own environment, so it ships as a readable file too.
 DATAS = [(str(SRC / "pdfchat" / "core" / "ocr_helper.py"), "pdfchat/core")]
+# python-docx and python-pptx open their templates through paths like "pptx/oxml/../templates";
+# macOS and Linux resolve these only when the folder before ".." exists, so ship one file in it.
+for package, folder in (("pptx", "oxml"), ("pptx", "shapes"), ("docx", "parts")):
+    module = importlib.import_module(package)
+    marker = Path(module.__file__).parent / folder / "__init__.py"
+    DATAS.append((str(marker), f"{package}/{folder}"))
 
 
 def analysis(script):
