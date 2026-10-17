@@ -32,7 +32,7 @@ jobs:
         os: [ubuntu-24.04, windows-latest, macos-15]
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.3.0 # this action publishes exact version tags only
         with:
           enable-cache: true
       - name: Install Qt system libraries
@@ -57,7 +57,7 @@ jobs:
           - { target: linux-x86_64, os: ubuntu-22.04 } # oldest glibc = widest compatibility
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.3.0
         with:
           enable-cache: true
       - name: Install Qt system libraries
