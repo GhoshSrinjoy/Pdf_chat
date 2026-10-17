@@ -197,7 +197,7 @@ def test_protect_panel_saves_a_protected_copy(qtbot, open_panel, sample_pdf, tmp
         assert doc.needs_pass and doc.authenticate("open-sesame-2024") == 2
         assert doc.permissions & pymupdf.PDF_PERM_COPY
         assert not doc.permissions & (pymupdf.PDF_PERM_PRINT | pymupdf.PDF_PERM_MODIFY)
-    qtbot.mouseClick(panel.result.open_button, Qt.MouseButton.LeftButton)
+    panel.result.open_button.click()  # not by position: the card may still be laying out
     assert host.opened == [[str(out)]] and not host.errors
 
 
@@ -297,7 +297,7 @@ def test_compress_panel_shows_the_sizes_and_opens_the_copy(
     qtbot.waitUntil(panel.result.isVisible, timeout=TIMEOUT_MS)
     assert "→" in panel.result.title.text() and "% smaller" in panel.result.detail.text()
     assert not panel.delete_button.isVisible()
-    qtbot.mouseClick(panel.result.open_button, Qt.MouseButton.LeftButton)
+    panel.result.open_button.click()  # not by position: the card may still be laying out
     assert host.opened == [[str(out)]]
     with pymupdf.open(out) as doc:
         assert doc.page_count == 1

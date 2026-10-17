@@ -199,7 +199,7 @@ def test_clicking_a_citation_requests_its_page(qtbot, engine, document):
     assert requested.args == [1]
 
     copy = panel.findChild(QToolButton, "bubbleAction")
-    qtbot.mouseClick(copy, Qt.MouseButton.LeftButton)
+    copy.click()  # not by position: the new reply may still be laying out
     assert QGuiApplication.clipboard().text() == "See [p. 2] and [p. 9]."
 
 

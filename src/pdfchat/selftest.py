@@ -102,8 +102,11 @@ def _check_operations(path: Path, workdir: Path) -> dict:
     try:
         info = engine.open(str(path))
         engine.run(info.doc_id, "annots.add", {"page": 0, "kind": "rect", "rect": (40, 40, 90, 90)})
-        engine.run(info.doc_id, "export.docx", {"path": str(workdir / "export.docx")})
-        engine.run(info.doc_id, "export.pptx", {"path": str(workdir / "export.pptx"), "dpi": 72})
+        first = {"pages": [0]}  # enough to load the templates, quick on long documents
+        engine.run(info.doc_id, "export.docx", {"path": str(workdir / "export.docx"), **first})
+        engine.run(
+            info.doc_id, "export.pptx", {"path": str(workdir / "export.pptx"), "dpi": 72, **first}
+        )
         identity = engine.run(
             None,
             "certify.create_id",

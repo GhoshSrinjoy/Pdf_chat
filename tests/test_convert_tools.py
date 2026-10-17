@@ -141,8 +141,8 @@ def test_export_to_word_then_open_and_show(
     assert not panel.result_card.isHidden() and panel.result_label.text() == "Saved report.docx"
     assert panel.busy.isHidden() and panel.export_button.isEnabled()
     assert host.messages == ["Exported to Microsoft Word"]
-    qtbot.mouseClick(panel.open_button, Qt.MouseButton.LeftButton)
-    qtbot.mouseClick(panel.folder_button, Qt.MouseButton.LeftButton)
+    panel.open_button.click()  # not by position: the result card may still be laying out
+    panel.folder_button.click()
     assert [Path(path) for path in opened] == [target, tmp_path]
 
 
