@@ -1,6 +1,6 @@
 """PDF Chat: a cross-platform PDF reader and editor with built-in AI chat."""
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 APP_NAME = "PDF Chat"
 APP_ID = "pdfchat"
