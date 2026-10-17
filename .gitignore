@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+
+# Build output
+build/
+dist/
+
+# Generated test corpus and self-test reports
+.corpus/
+selftest-report*.json
+selftest-*.png

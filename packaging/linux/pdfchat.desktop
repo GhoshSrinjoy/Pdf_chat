@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=PDF Chat
+GenericName=PDF Reader
+Comment=Read, mark up and chat with PDF documents
+Exec=pdfchat %F
+Icon=pdfchat
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;
+Keywords=pdf;reader;viewer;annotate;

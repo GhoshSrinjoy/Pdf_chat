@@ -1,92 +1,136 @@
-balancing clarity with personality.
+<p align="center">
+  <img src="packaging/icons/pdfchat.png" width="112" alt="PDF Chat app icon">
+</p>
 
-*“I asked my AI to summarize a 200-page PDF. It replied, ‘How much time do you have?’”*  
+<h1 align="center">PDF Chat</h1>
 
-# 📚 Llama3 PDF Chat  
+<p align="center">
+  A fast, good-looking PDF reader for Windows, Mac and Linux, with AI chat on the way.<br>
+  Free and open source.
+</p>
 
-A lightweight assistant that lets you **chat with your PDFs**  powered by **Llama3** via **LangChain’s experimental tools**.  
+<p align="center">
+  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases/latest/download/PDF-Chat-windows-x64-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows-0a84ff?style=for-the-badge"></a>
+  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases/latest/download/PDF-Chat-macos-arm64.dmg"><img alt="Download for Mac with Apple silicon" src="https://img.shields.io/badge/Download-Mac%20(Apple%20silicon)-0a84ff?style=for-the-badge"></a>
+  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases/latest/download/PDF-Chat-macos-x64.dmg"><img alt="Download for Mac with Intel" src="https://img.shields.io/badge/Download-Mac%20(Intel)-0a84ff?style=for-the-badge"></a>
+  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases/latest/download/PDF-Chat-linux-x86_64.AppImage"><img alt="Download for Linux" src="https://img.shields.io/badge/Download-Linux-0a84ff?style=for-the-badge"></a>
+</p>
 
-Just drop your PDFs in a folder, ask a question, and get detailed, structured answers with citations from the text.  
+<p align="center">
+  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases"><img alt="Latest version" src="https://img.shields.io/github/v/release/GhoshSrinjoy/Llama3_pdf_chat?label=version"></a>
+  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/actions/workflows/ci.yml"><img alt="Build status" src="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-blue"></a>
+</p>
 
-🔗 **Repo:** https://github.com/GhoshSrinjoy/Llama3_pdf_chat  
+![PDF Chat showing a report in light mode, with the chat panel open](docs/images/document-light.png)
 
----
+> **Early preview.** PDF Chat opens and displays PDFs today. Smooth scrolling, search, highlights,
+> forms, signatures, table and image extraction, and AI chat are being built next; see
+> [what's coming](#whats-coming).
 
-## Executive Summary  
+## Install
 
-This project connects **local document retrieval** with the **Llama3 model** from **Ollama**, creating an offline-capable RAG-style chatbot.  
+**Windows 10 or 11.** Download the installer and run it. Because the app isn't code-signed yet,
+Windows may say "Windows protected your PC": click **More info → Run anyway**. Prefer not to
+install anything? Use the
+[portable zip](https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases/latest/download/PDF-Chat-windows-x64.zip)
+instead.
 
-Here’s what it does:  
-1. Reads and parses all PDFs in a given folder  
-2. Embeds and stores the text for retrieval  
-3. Runs your query through Llama3 for context-aware answers  
-4. Returns structured responses grounded in the actual documents  
+**Mac (macOS 14 or later).** Pick the download that matches your Mac's chip (Apple menu →
+**About This Mac** → **Chip**). Open the disk image and drag **PDF Chat** into **Applications**.
+The first time you open it, macOS says it can't verify the app: go to **System Settings →
+Privacy & Security** and click **Open Anyway**.
 
-It’s perfect for research, technical documentation, or just exploring your own data  no APIs, no OpenAI key, no upload needed.  
+**Linux (Ubuntu 22.04 or newer, Debian 12, Fedora and others).** Download the AppImage,
+right-click it → **Properties → Permissions → Allow executing as a program** (or run
+`chmod +x PDF-Chat-linux-x86_64.AppImage`), then double-click it. If it won't start on an X11
+desktop, install `libxcb-cursor0` (`sudo apt install libxcb-cursor0`).
 
----
+Every download is also listed on the
+[Releases page](https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases).
 
-## Methodology  
+## What it does today
 
-### 🧠 Pipeline Overview  
-1. **PDF Parsing**  Extracts text chunks from all files in the chosen directory  
-2. **Embedding & Retrieval**  Builds semantic indexes using LangChain tools  
-3. **Model Querying**  Uses **Llama3 (via Ollama)** to interpret questions and synthesize answers  
-4. **Structured Response Generation**  Returns clean, readable output with relevant snippets  
+- Opens PDFs in tabs: drag them in, pick from recent files, or open password-protected files.
+- Light and dark mode that follow your system.
+- Stays quick with big files: a 1,200-page PDF opens instantly, and the app uses about 95 MB of
+  memory.
+- A damaged PDF can't crash the window; PDF Chat repairs what it can and keeps going.
+- Works offline. Your documents stay on your computer.
 
-Everything happens **locally**. No cloud dependencies, no token limits beyond your own hardware.
-## Prerequisites
+## What's coming
 
-- Python 3.10+
-- Pip package manager
-- [Ollama](https://ollama.com) installed on your system
-- Llama3 model, which can be downloaded by running `ollama run llama3` after installing Ollama
-- PDFs kept in a single folder.
+| When | What |
+| --- | --- |
+| Next | Smooth scrolling and zoom, page thumbnails, bookmarks, search, copying text |
+| Then | Chat with your PDF: summaries and answers with page references, using a local model or your own AI account, signed in through your browser |
+| After that | Highlights, notes and drawing; forms and signatures; merge, split, rotate and reorder pages |
+| Later | Table export to Excel or CSV, image extraction, text recognition for scanned pages |
 
-## Installation
+<table>
+  <tr>
+    <td><img src="docs/images/document-dark.png" alt="PDF Chat in dark mode"></td>
+    <td><img src="docs/images/start-light.png" alt="The start screen with recent files"></td>
+  </tr>
+</table>
 
-### 1. Install Dependencies
+## Privacy
 
-First, ensure you have the required Python dependencies. You can install them using the provided `requirements.txt` file.
+PDF Chat runs entirely on your computer and doesn't send anything anywhere. When AI chat arrives,
+a document will only leave your computer if you choose an online AI service, and the app will
+show you what is about to be sent first.
+
+## For developers
+
+<details>
+<summary>Run from source, use the command-line tools, build the apps</summary>
+
+You need [uv](https://docs.astral.sh/uv/); it installs Python 3.12 for you.
 
 ```sh
-pip install -r requirements.txt
+git clone https://github.com/GhoshSrinjoy/Llama3_pdf_chat
+cd Llama3_pdf_chat
+uv sync
+uv run pdfchat              # the desktop app
+uv run pdfchat-cli --help   # the command-line tools
 ```
 
-### 2. Install Ollama and Llama3
-
-Make sure Ollama is installed on your system. Follow the installation instructions on the [Ollama website](https://ollama.com).
-
-After installing Ollama, download the Llama3 model by running:
+Ask questions about a folder of PDFs with a local model served by
+[Ollama](https://ollama.com) (`ollama pull llama3` first):
 
 ```sh
-ollama run llama3
+uv run pdfchat-cli ask --folder ~/papers "How do I add keys to a Python dict?"
 ```
 
-## Usage
-
-### Running the Script
-
-Save the script as `bot.py` and run it from the command line:
+Other commands:
 
 ```sh
-python bot.py
+uv run pdfchat-cli info report.pdf
+uv run pdfchat-cli text report.pdf --pages 1-3 -o report.txt
+uv run pdfchat-cli render report.pdf --page 2 --dpi 200 -o page2.png
+uv run pdfchat-cli self-test
 ```
 
-### Interacting with the Assistant
+Build the standalone app for the system you're on (output in `dist/`):
 
-- The assistant will prompt you to enter your query.
-- You can enter your query interactively, and the assistant will process the PDFs and display the top results with structured answers.
-- Type 'exit' to quit the script.
+```sh
+uv run pyinstaller packaging/pdfchat.spec --noconfirm
+```
 
-### Example Queries
+CI builds, packages and self-tests the Windows installer, both Mac disk images and the Linux
+AppImage on every push; pushing a `v*` tag publishes them as a release. Tests, lint and the
+generated test PDFs:
 
-- `Enter your query (or type 'exit' to quit): How to dynamically add, change, and/or remove properties (keys) from dictionary objects?`
+```sh
+uv run pytest
+uv run ruff check
+uv run ruff format --check
+```
+
+Architecture, decisions and the roadmap: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+</details>
 
 ## License
 
-This project is licensed under the Apache License.
-
-## Contributing
-
-Contributions are welcome! Please open an issue or submit a pull request for any improvements or bug fixes.
+GNU Affero General Public License v3.0 or later; see [LICENSE](LICENSE).

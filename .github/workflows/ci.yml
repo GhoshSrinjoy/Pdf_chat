@@ -1,0 +1,168 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  QT_QPA_PLATFORM: offscreen
+  UV_FROZEN: 1 # install exactly what uv.lock pins, whatever uv version the runner has
+  QT_LINUX_LIBS: >-
+    libegl1 libgl1 libopengl0 libglx0 libfontconfig1 libdbus-1-3 libxkbcommon0
+    libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1
+    libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+      - name: Install Qt system libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y $QT_LINUX_LIBS
+      - run: uv sync
+      - run: uv run ruff check
+      - run: uv run ruff format --check
+      - run: uv run pytest
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: windows-x64, os: windows-latest }
+          - { target: macos-arm64, os: macos-15 }
+          - { target: macos-x64, os: macos-15-intel }
+          - { target: linux-x86_64, os: ubuntu-22.04 } # oldest glibc = widest compatibility
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+      - name: Install Qt system libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y $QT_LINUX_LIBS
+      - run: uv sync
+      - name: Read the app version
+        shell: bash
+        run: echo "VERSION=$(uv run python -c 'import pdfchat; print(pdfchat.__version__)')" >> "$GITHUB_ENV"
+      - name: Build with PyInstaller
+        run: uv run pyinstaller packaging/pdfchat.spec --noconfirm
+      - name: Generate test PDFs
+        run: uv run python tools/make_corpus.py .corpus
+      - name: Self-test the build on several PDFs
+        shell: bash
+        run: |
+          for name in text-basic rotated long-1200-pages broken-xref cjk; do
+            dist/pdfchat/pdfchat-cli self-test --pdf ".corpus/$name.pdf" --report "selftest-$name.json"
+          done
+
+      - name: Package and test the installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+          Compress-Archive -Path dist\pdfchat -DestinationPath release\PDF-Chat-windows-x64.zip
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DAppVersion=$env:VERSION" packaging\windows\pdfchat.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Start-Process release\PDF-Chat-windows-x64-setup.exe -Wait `
+            -ArgumentList '/VERYSILENT', '/CURRENTUSER', '/SUPPRESSMSGBOXES', '/NORESTART'
+          $installed = "$env:LOCALAPPDATA\Programs\PDF Chat\pdfchat.exe"
+          $run = Start-Process $installed -Wait -PassThru `
+            -ArgumentList '--self-test', '--self-test-report', 'selftest-installed.json'
+          Get-Content selftest-installed.json
+          exit $run.ExitCode
+
+      - name: Package and test the disk image (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          app="dist/PDF Chat.app"
+          "$app/Contents/MacOS/pdfchat" --self-test --self-test-report selftest-app.json
+          mkdir -p release build/dmg
+          cp -R "$app" build/dmg/
+          ln -s /Applications build/dmg/Applications
+          hdiutil create -volname "PDF Chat" -srcfolder build/dmg -ov -format UDZO \
+            "release/PDF-Chat-${{ matrix.target }}.dmg"
+
+      - name: Package and test the AppImage (Linux)
+        if: runner.os == 'Linux'
+        env:
+          APPIMAGETOOL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+          APPIMAGE_EXTRACT_AND_RUN: 1 # runners have no FUSE
+        run: |
+          mkdir -p release build/AppDir/usr/lib
+          tar -C dist -czf release/PDF-Chat-linux-x86_64.tar.gz pdfchat
+          cp -a dist/pdfchat build/AppDir/usr/lib/pdfchat
+          install -m 755 packaging/linux/AppRun build/AppDir/AppRun
+          install -m 644 packaging/linux/pdfchat.desktop build/AppDir/pdfchat.desktop
+          install -m 644 packaging/icons/pdfchat-512.png build/AppDir/pdfchat.png
+          curl -fsSL -o build/appimagetool "$APPIMAGETOOL"
+          echo "$APPIMAGETOOL_SHA256  build/appimagetool" | sha256sum --check
+          chmod +x build/appimagetool
+          ARCH=x86_64 build/appimagetool build/AppDir release/PDF-Chat-linux-x86_64.AppImage
+          release/PDF-Chat-linux-x86_64.AppImage --self-test --self-test-report selftest-appimage.json
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: PDF-Chat-${{ matrix.target }}
+          path: release/*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload self-test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: selftest-${{ matrix.target }}
+          path: |
+            selftest-*.json
+            selftest-*.png
+          retention-days: 14
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: PDF-Chat-*
+          path: release
+          merge-multiple: true
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=""
+          case "$GITHUB_REF_NAME" in *-*) flags="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --title "PDF Chat ${GITHUB_REF_NAME#v}" \
+            --notes-file .github/release-notes.md --generate-notes $flags

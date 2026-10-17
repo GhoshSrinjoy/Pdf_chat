@@ -1,0 +1,5 @@
+* text=auto
+# Shell scripts and desktop entries must keep LF line endings on every checkout.
+packaging/linux/* text eol=lf
+*.png binary
+*.ico binary

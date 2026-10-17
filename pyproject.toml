@@ -1,0 +1,58 @@
+[project]
+name = "pdfchat"
+dynamic = ["version"]
+description = "Cross-platform PDF reader and editor with built-in AI chat"
+readme = "README.md"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Srinjoy Ghosh" }]
+requires-python = ">=3.12"
+dependencies = [
+    "PySide6-Essentials>=6.12,<6.13",
+    "pymupdf>=1.28,<1.29",
+    "platformdirs>=4.3",
+    "httpx>=0.28",
+]
+
+[project.urls]
+Source = "https://github.com/GhoshSrinjoy/Llama3_pdf_chat"
+
+[project.scripts]
+pdfchat-cli = "pdfchat.cli:main"
+
+[project.gui-scripts]
+pdfchat = "pdfchat.app:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-qt>=4.4",
+    "ruff>=0.6",
+    "pyinstaller>=6.20",
+    "pillow>=11",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/pdfchat/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pdfchat"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests", "tools"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["SIM905"]  # word lists read better as one split string
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tools"]
+qt_api = "pyside6"
+addopts = "-ra"
