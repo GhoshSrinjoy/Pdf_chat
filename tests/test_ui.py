@@ -5,6 +5,7 @@ import sys
 import pymupdf
 import pytest
 from PySide6.QtCore import QSettings, Qt
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QInputDialog, QMessageBox
 
 from pdfchat.core.worker import EngineClient
@@ -303,7 +304,10 @@ def test_tab_menu_closes_other_tabs_and_lists_shortcuts(
     shown = []
     monkeypatch.setattr(QMessageBox, "exec", lambda box: shown.append(box.text()))
     window.show_shortcuts()
-    assert "Ctrl+O" in shown[0] and "Full Screen" in shown[0]
+    open_keys = QKeySequence(QKeySequence.StandardKey.Open).toString(
+        QKeySequence.SequenceFormat.NativeText
+    )
+    assert open_keys in shown[0] and "Full Screen" in shown[0]
 
 
 def test_unsaved_changes_are_kept_aside_until_saved(qtbot, window, work_pdf):

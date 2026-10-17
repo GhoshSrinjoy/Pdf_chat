@@ -85,13 +85,13 @@ LAZY_PANELS = {"chat"}
 """Panels created when first opened: the chat panel loads the keychain and HTTP libraries."""
 AUTOSAVE_MAX_BYTES = 300 * 1024 * 1024
 VIEW_TOOLS = (
-    ("V", "select"),
-    ("H", "highlight"),
-    ("U", "underline"),
-    ("N", "note"),
-    ("D", "ink"),
-    ("T", "freetext"),
-    ("E", "eraser"),
+    ("V", "select", "Select Tool"),
+    ("H", "highlight", "Highlight Tool"),
+    ("U", "underline", "Underline Tool"),
+    ("N", "note", "Note Tool"),
+    ("D", "ink", "Draw Tool"),
+    ("T", "freetext", "Text Box Tool"),
+    ("E", "eraser", "Eraser Tool"),
 )
 
 
@@ -985,8 +985,8 @@ class MainWindow(QMainWindow):
         self._auto_scroll_action = action(
             "Scroll &Automatically", self._toggle_auto_scroll, "Ctrl+Shift+H"
         )
-        for key, tool in VIEW_TOOLS:
-            action(f"{tool} tool", lambda tool=tool: self.set_view_tool(tool), key)
+        for key, tool, title in VIEW_TOOLS:
+            action(title, lambda tool=tool: self.set_view_tool(tool), key)
         self._preferences_action = action(
             "&Preferences…", self.show_preferences, QKeySequence.StandardKey.Preferences
         )
