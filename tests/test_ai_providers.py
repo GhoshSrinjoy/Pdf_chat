@@ -6,18 +6,26 @@ from keyring.backends.fail import Keyring as NoKeyring
 from keyring.errors import PasswordDeleteError
 
 from pdfchat.core.ai import AIError
+from pdfchat.core.ai.auth import SIGN_IN_NEEDED, Account, SignInRequired
 from pdfchat.core.ai.providers import (
     ANTHROPIC_MAX_TOKENS,
     AnthropicProvider,
+    ChatGPTProvider,
     OllamaProvider,
     OpenAIProvider,
     SetupNeeded,
+    UsageLimitReached,
     available_providers,
     sse_events,
 )
 from pdfchat.core.ai.secrets import KeyStore, KeyStoreError
 
 USER = [{"role": "user", "content": "hi"}]
+CONVERSATION = [
+    {"role": "user", "content": "What is this about?"},
+    {"role": "assistant", "content": "Owls [p. 1]."},
+    {"role": "user", "content": "Which owls?"},
+]
 
 
 class MemoryKeyring:
@@ -362,7 +370,254 @@ def test_anthropic_falls_back_to_the_first_listed_model():
     assert provider.default_model == "claude-sonnet-5-5"
 
 
+# ChatGPT plans
+
+
+class Tokens:
+    """Stands in for the ChatGPT sign-in: hands out tokens and renews a rejected one."""
+
+    def __init__(self, *tokens: str, plan: bool = True) -> None:
+        self.tokens = list(tokens)
+        self.plan = plan
+        self.rejections: list[str | None] = []
+
+    def access_token(self, *, rejected: str | None = None) -> str:
+        self.rejections.append(rejected)
+        if self.tokens and rejected == self.tokens[0]:
+            self.tokens.pop(0)
+        if not self.tokens:
+            raise SignInRequired(SIGN_IN_NEEDED)
+        return self.tokens[0]
+
+    def account(self) -> Account | None:
+        return Account("reader@example.com", "", "user-1", self.plan) if self.tokens else None
+
+
+RESPONSES_STREAM = (
+    # Recorded from the Responses API's streaming format, ids shortened.
+    b'event: response.created\ndata: {"type":"response.created","sequence_number":0,'
+    b'"response":{"id":"resp_1","object":"response","status":"in_progress","output":[]}}\n\n'
+    b'event: response.in_progress\ndata: {"type":"response.in_progress","sequence_number":1,'
+    b'"response":{"id":"resp_1","status":"in_progress"}}\n\n'
+    b'event: response.output_item.added\ndata: {"type":"response.output_item.added",'
+    b'"sequence_number":2,"output_index":0,"item":{"id":"rs_1","type":"reasoning",'
+    b'"summary":[]}}\n\n'
+    b'event: response.output_item.done\ndata: {"type":"response.output_item.done",'
+    b'"sequence_number":3,"output_index":0,"item":{"id":"rs_1","type":"reasoning"}}\n\n'
+    b'event: response.output_item.added\ndata: {"type":"response.output_item.added",'
+    b'"sequence_number":4,"output_index":1,"item":{"id":"msg_1","type":"message",'
+    b'"status":"in_progress","role":"assistant","content":[]}}\n\n'
+    b'event: response.content_part.added\ndata: {"type":"response.content_part.added",'
+    b'"sequence_number":5,"item_id":"msg_1","output_index":1,"content_index":0,'
+    b'"part":{"type":"output_text","text":"","annotations":[]}}\n\n'
+    b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta",'
+    b'"sequence_number":6,"item_id":"msg_1","output_index":1,"content_index":0,'
+    b'"delta":"Barn owls"}\n\n'
+    b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta",'
+    b'"sequence_number":7,"item_id":"msg_1","output_index":1,"content_index":0,'
+    b'"delta":" [p. 2]."}\n\n'
+    b'event: response.output_text.done\ndata: {"type":"response.output_text.done",'
+    b'"sequence_number":8,"item_id":"msg_1","output_index":1,"content_index":0,'
+    b'"text":"Barn owls [p. 2]."}\n\n'
+    b'event: response.completed\ndata: {"type":"response.completed","sequence_number":9,'
+    b'"response":{"id":"resp_1","status":"completed","usage":{"total_tokens":42}}}\n\n'
+)
+
+
+def test_chatgpt_streams_the_responses_api_by_the_plan_rules():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, content=iter([RESPONSES_STREAM[:333], RESPONSES_STREAM[333:]]))
+
+    provider = ChatGPTProvider(Tokens("token-1"), transport=mock(handler))
+    assert (provider.id, provider.name, provider.local) == ("chatgpt", "ChatGPT", False)
+    chunks = list(provider.stream(CONVERSATION, "gpt-6.1-sol", system="Answer from the PDF."))
+    assert chunks == ["Barn owls", " [p. 2]."]
+    (request,) = seen
+    assert request.url == "https://api.openai.com/v1/responses"
+    assert request.headers["Authorization"] == "Bearer token-1"
+    assert json.loads(request.content) == {
+        "model": "gpt-6.1-sol",
+        "instructions": "Answer from the PDF.",
+        "input": CONVERSATION,
+        "store": False,
+        "stream": True,
+    }, "the whole history, no system item and none of the unsupported fields"
+
+
+def test_chatgpt_answers_count_only_once_completed():
+    cut_off = RESPONSES_STREAM.split(b"event: response.output_text.done")[0]
+    provider = ChatGPTProvider(Tokens("token-1"), transport=reply(200, content=cut_off))
+    chunks = provider.stream(USER, "gpt-6.1-sol", system="")
+    assert next(chunks) == "Barn owls"
+    assert next(chunks) == " [p. 2]."
+    with pytest.raises(AIError, match="ended before the answer was finished"):
+        next(chunks)
+
+
+@pytest.mark.parametrize(
+    ("event", "error", "message"),
+    [
+        (
+            {"type": "response.failed", "response": {"error": {"code": "server_error"}}},
+            AIError,
+            "ChatGPT: server_error",
+        ),
+        (
+            {
+                "type": "response.failed",
+                "response": {"error": {"code": "subscription_sharing_usage_limit_exceeded"}},
+            },
+            UsageLimitReached,
+            r"usage limit.*chatgpt\.com/settings/usage",
+        ),
+        (
+            {"type": "response.incomplete", "response": {"incomplete_details": {"reason": "x_y"}}},
+            AIError,
+            r"stopped before finishing the answer \(x y\)",
+        ),
+        (
+            {"type": "error", "code": "rate_limit_exceeded", "message": "Slow down"},
+            AIError,
+            "Rate limited by ChatGPT",
+        ),
+    ],
+)
+def test_chatgpt_failures_inside_the_stream(event, error, message):
+    events = sse({"type": "response.output_text.delta", "delta": "Part"}, event)
+    provider = ChatGPTProvider(Tokens("token-1"), transport=reply(200, content=events))
+    chunks = provider.stream(USER, "gpt-6.1-sol", system="")
+    assert next(chunks) == "Part"
+    with pytest.raises(error, match=message) as caught:
+        next(chunks)
+    if error is UsageLimitReached:
+        assert caught.value.manage_url == "https://chatgpt.com/settings/usage"
+
+
+def test_chatgpt_renews_a_refused_token_and_tries_once_more():
+    authorizations = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        authorizations.append(request.headers["Authorization"])
+        if len(authorizations) == 1:
+            return httpx.Response(401, json={"error": {"message": "expired", "code": None}})
+        return httpx.Response(200, content=RESPONSES_STREAM)
+
+    tokens = Tokens("token-1", "token-2")
+    provider = ChatGPTProvider(tokens, transport=mock(handler))
+    assert "".join(provider.stream(USER, "gpt-6.1-sol", system="")) == "Barn owls [p. 2]."
+    assert authorizations == ["Bearer token-1", "Bearer token-2"]
+    assert tokens.rejections == [None, "token-1"]
+
+
+def test_chatgpt_asks_to_sign_in_again_when_the_renewed_token_is_refused_too():
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(401, json={"detail": "Missing direct permission"})
+
+    provider = ChatGPTProvider(Tokens("token-1", "token-2"), transport=mock(handler))
+    with pytest.raises(SetupNeeded, match=r"didn't accept your sign-in \(Missing direct perm"):
+        list(provider.stream(USER, "gpt-6.1-sol", system=""))
+    assert len(calls) == 2, "one retry, not a loop"
+
+
+def test_chatgpt_when_signed_out():
+    calls = []
+    provider = ChatGPTProvider(Tokens(), transport=mock(lambda request: calls.append(request)))
+    with pytest.raises(SetupNeeded, match="Sign in with ChatGPT in AI Settings"):
+        list(provider.stream(USER, "gpt-6.1-sol", system=""))
+    with pytest.raises(SetupNeeded, match="Sign in with ChatGPT"):
+        provider.list_models()
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "error", "message"),
+    [
+        (
+            403,
+            {"error": {"code": "subscription_sharing_user_not_eligible", "message": "Free plan"}},
+            SetupNeeded,
+            r"plan can't be used in PDF Chat \(Free plan\).*API key",
+        ),
+        (
+            429,
+            {"error": {"code": "subscription_sharing_usage_limit_exceeded", "message": "x"}},
+            UsageLimitReached,
+            "usage limit",
+        ),
+        (503, {"detail": "Direct routing is unavailable"}, AIError, "isn't available right now"),
+        (
+            400,
+            {
+                "error": {
+                    "code": "subscription_sharing_unsupported_capability",
+                    "message": "Unsupported tool",
+                    "param": "tools",
+                }
+            },
+            AIError,
+            r"can't be used for this \(Unsupported tool\)",
+        ),
+        (403, {"detail": "Not available in your region"}, AIError, "refused the request .Not av"),
+        (404, {"error": {"message": "No such model"}}, AIError, "doesn't offer the model"),
+    ],
+)
+def test_chatgpt_plan_errors_before_the_stream(status, body, error, message):
+    provider = ChatGPTProvider(Tokens("token-1"), transport=reply(status, json=body))
+    with pytest.raises(error, match=message):
+        list(provider.stream(USER, "gpt-6.1-sol", system=""))
+
+
+def test_chatgpt_lists_the_account_models_in_openai_order():
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.headers["Authorization"])
+        assert request.url == "https://api.openai.com/v1/models"
+        if len(calls) == 1:
+            return httpx.Response(401, json={"error": {"message": "expired"}})
+        models = [
+            {"slug": "gpt-6.1-sol", "display_name": "GPT-6.1 Sol", "visibility": "list"},
+            {"slug": "gpt-internal", "display_name": "Internal", "visibility": "hide"},
+            {"slug": "gpt-6.1-mini", "display_name": "GPT-6.1 Mini", "visibility": "list"},
+        ]
+        return httpx.Response(200, json={"models": models})
+
+    provider = ChatGPTProvider(Tokens("token-1", "token-2"), transport=mock(handler))
+    assert provider.default_model == "gpt-6.1-sol", "OpenAI's documented model until listed"
+    assert provider.list_models() == ["gpt-6.1-sol", "gpt-6.1-mini"]
+    assert calls == ["Bearer token-1", "Bearer token-2"]
+    assert provider.default_model == "gpt-6.1-sol"
+    assert provider.label("gpt-6.1-mini") == "GPT-6.1 Mini"
+    assert provider.label("unknown") == "unknown"
+
+
+def test_chatgpt_default_model_follows_the_list():
+    models = {"models": [{"slug": "gpt-7-terra", "display_name": "GPT-7 Terra"}]}
+    provider = ChatGPTProvider(Tokens("token-1"), transport=reply(200, json=models))
+    provider.list_models()
+    assert provider.default_model == "gpt-7-terra"
+
+
 # Choosing providers and storing keys
+
+
+def test_available_providers_put_chatgpt_after_local_models():
+    store = KeyStore(MemoryKeyring())
+    store.set("anthropic", "sk-ant")
+    store.set("openai", "sk-openai")
+    providers = available_providers(store, chatgpt=Tokens("token-1"))
+    assert [p.id for p in providers] == ["ollama", "chatgpt", "anthropic", "openai"]
+    assert isinstance(providers[1], ChatGPTProvider) and not providers[1].local
+    no_plan = available_providers(store, chatgpt=Tokens("token-1", plan=False))
+    assert [p.id for p in no_plan] == ["ollama", "anthropic", "openai"]
+    signed_out = available_providers(store, chatgpt=Tokens())
+    assert [p.id for p in signed_out] == ["ollama", "anthropic", "openai"]
 
 
 def test_available_providers_follow_the_stored_keys():

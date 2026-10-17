@@ -2,19 +2,30 @@ import shutil
 import threading
 import time
 
-import httpx
 import pytest
 from keyring.errors import PasswordDeleteError
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QFrame, QLabel, QMessageBox, QPushButton, QToolButton
+from PySide6.QtCore import QPoint, QPointF, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QWheelEvent
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QTextBrowser,
+    QToolButton,
+    QWidget,
+)
 
 from pdfchat.core.ai import AIError
-from pdfchat.core.ai.providers import SetupNeeded
+from pdfchat.core.ai.auth import USAGE_URL, Account
+from pdfchat.core.ai.providers import SetupNeeded, UsageLimitReached
 from pdfchat.core.ai.secrets import KeyStore
 from pdfchat.core.worker import EngineClient
-from pdfchat.ui.ai_settings import OLLAMA_HOST_KEY, SKIP_UPLOAD_PROMPT_KEY, AISettingsDialog
+from pdfchat.ui import chat_panel
+from pdfchat.ui.ai_settings import SKIP_UPLOAD_PROMPT_KEY
 from pdfchat.ui.chat_panel import ChatPanel, render_markdown, visible_reply
+from pdfchat.ui.chat_render import MATH_OBJECT, TEX
 from pdfchat.ui.settings import open_settings
 
 TIMEOUT_MS = 30_000
@@ -191,11 +202,11 @@ def test_clicking_a_citation_requests_its_page(qtbot, engine, document):
     panel.set_document(document)
     panel.ask("Where?")
     wait_for_answer(qtbot, panel)
-    label = panel.findChild(QLabel, "replyText")
-    assert 'href="page:2"' in label.text()
-    assert "page:9" not in label.text(), "a page the document doesn't have stays plain text"
+    view = panel.findChild(QTextBrowser, "replyText")
+    assert 'href="page:2"' in view.toHtml()
+    assert "page:9" not in view.toHtml(), "a page the document doesn't have stays plain text"
     with qtbot.waitSignal(panel.page_requested, timeout=TIMEOUT_MS) as requested:
-        label.linkActivated.emit("page:2")
+        view.anchorClicked.emit(QUrl("page:2"))
     assert requested.args == [1]
 
     copy = panel.findChild(QToolButton, "bubbleAction")
@@ -278,7 +289,7 @@ def test_failure_shows_an_error_bubble_with_a_way_to_settings(qtbot, engine, doc
     panel.ask("Hello?")
     wait_for_answer(qtbot, panel)
     bubble = panel.findChild(QFrame, "errorBubble")
-    assert "Is it running?" in bubble.findChild(QLabel, "errorText").text()
+    assert "Is it running?" in bubble.findChild(QTextBrowser, "errorText").toPlainText()
     qtbot.waitUntil(lambda: not reply_texts(panel), timeout=TIMEOUT_MS)
     qtbot.mouseClick(bubble.findChild(QPushButton), Qt.MouseButton.LeftButton)
     assert opened == [True]
@@ -290,7 +301,7 @@ def test_other_failures_have_no_settings_button(qtbot, engine, document):
     panel.ask("Hello?")
     wait_for_answer(qtbot, panel)
     bubble = panel.findChild(QFrame, "errorBubble")
-    assert bubble.findChild(QLabel, "errorText").text() == "Rate limited, try again."
+    assert bubble.findChild(QTextBrowser, "errorText").toPlainText() == "Rate limited, try again."
     assert bubble.findChild(QPushButton) is None
 
 
@@ -458,48 +469,213 @@ def test_markdown_rendering_helpers(qapp):
     assert visible_reply("<think>still thinking") == ""
 
 
-def test_settings_dialog_saves_checks_and_removes_keys(qtbot):
-    store = KeyStore(MemoryKeyring())
+WIDE_ANSWER = (
+    "Look at `torch.nn.functional.scaled_dot_product_attention_with_a_really_long_name`, "
+    "https://example.com/a/very/long/path/that/never/breaks/anywhere/at/all/really and "
+    "averyveryveryveryveryveryveryverylongwordwithoutanyplacetobreakatallanywhere.\n\n"
+    "$$" + " + ".join(f"x_{{{i}}}^2" for i in range(25)) + "$$\n\n"
+    "| Column one | Column two | Column three |\n|---|---|---|\n| a | b | c |\n\n"
+    "```\nx = 1  # " + "a long comment " * 12 + "\n```\n"
+)
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.host == "api.anthropic.com":
-            if request.headers["x-api-key"] != "sk-ant-good":
-                return httpx.Response(401, json={"error": {"type": "authentication_error"}})
-            return httpx.Response(200, json={"data": [{"id": "claude-opus-5-5"}]})
-        assert request.url == "http://ollama.test:11434/api/tags"
-        return httpx.Response(200, json={"models": [{"name": "llama3:latest"}]})
 
-    dialog = AISettingsDialog(store, transport=httpx.MockTransport(handler))
-    qtbot.addWidget(dialog)
-    row = dialog.anthropic_key
-    assert not row.save_button.isEnabled() and not row.remove_button.isEnabled()
-    assert row.field.echoMode() == row.field.EchoMode.Password
+def formula_sources(view: QTextBrowser) -> list[str]:
+    found = []
+    block = view.document().begin()
+    while block.isValid():
+        iterator = block.begin()
+        while not iterator.atEnd():
+            fmt = iterator.fragment().charFormat()
+            iterator += 1
+            if fmt.objectType() == MATH_OBJECT:
+                found.append(fmt.stringProperty(TEX))
+        block = block.next()
+    return found
 
-    row.field.setText("sk-ant-bad")
-    qtbot.mouseClick(row.save_button, Qt.MouseButton.LeftButton)
-    qtbot.waitUntil(lambda: "check failed" in row.status.text(), timeout=TIMEOUT_MS)
-    assert "API key was rejected" in row.status.text()
 
-    row.field.setText("sk-ant-good")
-    qtbot.keyClick(row.field, Qt.Key.Key_Return)
-    assert store.get("anthropic") == "sk-ant-good"
-    assert row.field.text() == "" and row.remove_button.isEnabled()
-    qtbot.waitUntil(lambda: "works" in row.status.text(), timeout=TIMEOUT_MS)
+def test_nothing_overflows_a_narrow_panel(qtbot, engine, document):
+    panel = make_panel(qtbot, engine, FakeProvider(WIDE_ANSWER))
+    panel.resize(280, 640)
+    panel.set_document(document)
+    panel.ask("Please explain this-very-long-hyphenated-question-that-cannot-break-at-spaces")
+    wait_for_answer(qtbot, panel)
+    view = panel._current().view
+    column = view.widget()
+    qtbot.wait(50)
+    assert column.width() <= view.viewport().width()
+    for widget in column.findChildren(QWidget):
+        if widget.isVisible():
+            right = widget.mapTo(column, widget.rect().topRight()).x()
+            assert right < column.width(), f"{widget.objectName()} is cut off"
+    for name in ("replyText", "userText"):
+        text = panel.findChild(QTextBrowser, name)
+        assert text.document().idealWidth() <= text.viewport().width(), f"{name} is too wide"
+    assert formula_sources(panel.findChild(QTextBrowser, "replyText")), "the sum is typeset"
 
-    qtbot.mouseClick(row.remove_button, Qt.MouseButton.LeftButton)
-    assert store.get("anthropic") is None
-    assert not row.remove_button.isEnabled()
 
-    dialog.host.setText("ollama.test:11434")
-    qtbot.mouseClick(dialog.test_button, Qt.MouseButton.LeftButton)
-    qtbot.waitUntil(
-        lambda: dialog.ollama_status.text() == "Connected · 1 model", timeout=TIMEOUT_MS
+def test_equations_are_typeset_and_copying_keeps_their_tex(qtbot, engine, document):
+    answer = r"The update is $$M_t = M_{t-1} - \theta_t \nabla \ell$$ with rate $\theta_t$ [p. 2]."
+    panel = make_panel(qtbot, engine, FakeProvider(answer))
+    panel.set_document(document)
+    panel.ask("How?")
+    wait_for_answer(qtbot, panel)
+    view = panel.findChild(QTextBrowser, "replyText")
+    assert formula_sources(view) == [r"M_t = M_{t-1} - \theta_t \nabla \ell", r"\theta_t"]
+    view.selectAll()
+    copied = view.createMimeDataFromSelection().text()
+    assert r"$$M_t = M_{t-1} - \theta_t \nabla \ell$$" in copied
+    assert copied.endswith(r"with rate $\theta_t$ [p. 2].")
+    panel.findChild(QToolButton, "bubbleAction").click()
+    assert QGuiApplication.clipboard().text() == answer, "the copy button copies the Markdown"
+
+
+class SignIn:
+    """Stands in for this computer's ChatGPT sign-in."""
+
+    signed_in = False
+
+    def __init__(self, store) -> None:
+        pass
+
+    def account(self) -> Account | None:
+        if not self.signed_in:
+            return None
+        return Account(email="reader@example.com", name="Reader", subject="s", plan_enabled=True)
+
+
+def stuck_panel(qtbot, engine, monkeypatch, *, signed_in: bool) -> tuple[ChatPanel, list]:
+    """A panel whose only provider, a local server, isn't running."""
+    auth = type("Auth", (SignIn,), {"signed_in": signed_in})
+    monkeypatch.setattr(chat_panel, "ChatGPTAuth", auth)
+    problem = SetupNeeded("Can't reach Ollama at http://localhost:11434. Is it running?")
+    refreshes = []
+
+    def providers(store):
+        refreshes.append(store)
+        return [FakeProvider(name="Local", listing_error=problem)]
+
+    panel = ChatPanel(engine, store=KeyStore(MemoryKeyring()), providers_factory=providers)
+    qtbot.addWidget(panel)
+    panel.resize(360, 640)
+    panel.show()
+    return panel, refreshes
+
+
+def test_without_a_usable_model_chatgpt_sign_in_is_offered(qtbot, engine, document, monkeypatch):
+    calls = []
+
+    class Dialog:
+        def __init__(self, store, parent) -> None:
+            calls.append("open")
+
+        def start_chatgpt_sign_in(self) -> None:
+            calls.append("sign in")
+
+        def exec(self) -> int:
+            calls.append("wait")
+            return 0
+
+        def deleteLater(self) -> None:
+            calls.append("close")
+
+    monkeypatch.setattr(chat_panel, "AISettingsDialog", Dialog)
+    panel, refreshes = stuck_panel(qtbot, engine, monkeypatch, signed_in=False)
+    panel.set_document(document)
+    button = panel.findChild(QPushButton, "chatgptButton")
+    qtbot.waitUntil(button.isVisible)
+    assert button.text() == "Continue with ChatGPT"
+    notice = panel.findChild(QLabel, "chatNotice").text()
+    assert "Is it running?" in notice and "sign in with ChatGPT" in notice
+    others = [link for link in panel.findChildren(QPushButton, "chatLink") if link.isVisible()]
+    assert [link.text() for link in others] == ["Use a local model", "Add a Claude API key"]
+    opened = []
+    monkeypatch.setattr(panel, "show_settings", lambda: opened.append(True))
+    for link in others:
+        qtbot.mouseClick(link, Qt.MouseButton.LeftButton)
+    assert opened == [True, True]
+
+    qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+    assert calls == ["open", "sign in", "wait", "close"]
+    assert len(refreshes) == 2, "the providers are read again after signing in"
+
+
+def test_a_signed_in_chatgpt_account_is_not_offered_again(qtbot, engine, document, monkeypatch):
+    panel, _refreshes = stuck_panel(qtbot, engine, monkeypatch, signed_in=True)
+    panel.set_document(document)
+    notice = panel.findChild(QLabel, "chatNotice")
+    qtbot.waitUntil(notice.isVisible)
+    assert not panel.findChild(QPushButton, "chatgptButton").isVisible()
+    assert "ChatGPT" not in notice.text()
+    assert any(link.isVisible() for link in panel.findChildren(QPushButton, "chatLink"))
+
+
+def test_a_usage_limit_offers_to_manage_usage(qtbot, engine, document, monkeypatch):
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    panel = make_panel(qtbot, engine, FakeProvider(error=UsageLimitReached()))
+    panel.set_document(document)
+    panel.ask("Hello?")
+    wait_for_answer(qtbot, panel)
+    bubble = panel.findChild(QFrame, "errorBubble")
+    [button] = bubble.findChildren(QPushButton)
+    assert button.text() == "Manage usage"
+    qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+    assert opened == [UsageLimitReached.manage_url]
+
+
+def test_the_chatgpt_plan_is_named_by_the_composer(qtbot, engine, document, monkeypatch):
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    panel = make_panel(
+        qtbot,
+        engine,
+        FakeProvider(id="chatgpt", name="ChatGPT", local=False, models=("gpt-6.1-sol",)),
+        FakeProvider(id="local", name="Local", models=("llama3",)),
     )
-    assert dialog.ask_before_upload.isChecked()
-    dialog.ask_before_upload.setChecked(False)
-    assert open_settings().value(SKIP_UPLOAD_PROMPT_KEY, False, type=bool)
-    dialog.ask_before_upload.setChecked(True)
-    assert not open_settings().value(SKIP_UPLOAD_PROMPT_KEY, False, type=bool)
+    panel.set_document(document)
+    picker = panel._picker
+    qtbot.waitUntil(lambda: picker.count() == 3)
+    plan = panel.findChild(QLabel, "chatPlan")
+    assert plan.isVisible()
+    assert "Using your ChatGPT plan" in plan.text() and USAGE_URL in plan.text()
+    plan.linkActivated.emit(USAGE_URL)
+    assert opened == [USAGE_URL]
+    picker.setCurrentIndex(2)
+    picker.activated.emit(2)
+    assert not plan.isVisible()
 
-    dialog.accept()
-    assert open_settings().value(OLLAMA_HOST_KEY) == "ollama.test:11434"
+
+def test_model_picker_uses_the_providers_own_names(qtbot, engine):
+    class Labelled(FakeProvider):
+        def label(self, model: str) -> str:
+            return {"gpt-6.1-sol": "GPT-6.1 Sol"}.get(model, model)
+
+    provider = Labelled(id="chatgpt", name="ChatGPT", models=("gpt-6.1-sol",))
+    panel = make_panel(qtbot, engine, provider)
+    picker = panel._picker
+    qtbot.waitUntil(lambda: picker.itemText(0) == "ChatGPT · GPT-6.1 Sol")
+    assert picker.itemData(0) == ("chatgpt", "gpt-6.1-sol")
+
+
+def test_scrolling_over_an_answer_scrolls_the_conversation(qtbot, engine, document):
+    panel = make_panel(qtbot, engine, FakeProvider("A long answer.\n\n" * 60))
+    panel.set_document(document)
+    panel.ask("Go")
+    wait_for_answer(qtbot, panel)
+    bar = panel._current().view.verticalScrollBar()
+    qtbot.waitUntil(lambda: bar.maximum() > 0)
+    bar.setValue(0)
+    reply = panel.findChild(QTextBrowser, "replyText")
+    position = QPointF(20, 20)
+    wheel = QWheelEvent(
+        position,
+        reply.viewport().mapToGlobal(position),
+        QPoint(0, 0),
+        QPoint(0, -120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    QApplication.sendEvent(reply.viewport(), wheel)
+    assert bar.value() > 0

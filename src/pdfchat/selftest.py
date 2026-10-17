@@ -189,6 +189,7 @@ def _check_gui(path: Path, workdir: Path, report: Path | None) -> dict:
             raise TimeoutError(f"no page appeared within {TIMEOUT_S} s")
         image = outcome["view"].page_image(0)
         _require_ink(_qimage_ink(image), "page view")
+        _check_equations()
         if report:
             window.grab().save(str(report.with_suffix(".png")))
         return {"first_page_ms": first_page_ms, "image": [image.width(), image.height()]}
@@ -196,6 +197,25 @@ def _check_gui(path: Path, workdir: Path, report: Path | None) -> dict:
         window.close()
         engine.shutdown()
         app.processEvents()
+
+
+def _check_equations() -> None:
+    """Chat answers typeset LaTeX with fonts and symbol tables that must ship with the app."""
+    from PySide6.QtGui import QColor
+
+    from pdfchat.ui.chat_render import formula_image, typeset
+
+    formula = typeset(r"rac{\sqrt{x}}{\sum_{i=1}^{n} 	heta_i}", display=True, size=24)
+    if formula is None:
+        raise RuntimeError("the equation typesetter didn't load")
+    image = formula_image(formula, QColor("black"))
+    step_x, step_y = max(1, image.width() // 100), max(1, image.height() // 100)
+    opaque = [
+        image.pixel(x, y) >> 24 != 0  # drawn on a transparent background
+        for y in range(0, image.height(), step_y)
+        for x in range(0, image.width(), step_x)
+    ]
+    _require_ink(sum(opaque) / len(opaque), "typeset equation")
 
 
 def _write_sample(path: Path) -> Path:

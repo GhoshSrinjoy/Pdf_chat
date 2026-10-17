@@ -5,7 +5,7 @@ import importlib
 import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 from pdfchat import __version__
 
@@ -35,6 +35,9 @@ def unwanted(dest):
 DATAS = [(str(SRC / "pdfchat" / "core" / "ocr_helper.py"), "pdfchat/core")]
 # python-docx and python-pptx open their templates through paths like "pptx/oxml/../templates";
 # macOS and Linux resolve these only when the folder before ".." exists, so ship one file in it.
+# Equations in the chat are typeset with these; they read fonts and symbol tables at run time.
+for package in ("ziamath", "ziafont", "latex2mathml"):
+    DATAS += collect_data_files(package)
 for package, folder in (("pptx", "oxml"), ("pptx", "shapes"), ("docx", "parts")):
     module = importlib.import_module(package)
     marker = Path(module.__file__).parent / folder / "__init__.py"

@@ -1,4 +1,4 @@
-"""Chat model providers: a local Ollama server, Anthropic's Claude and OpenAI-compatible APIs.
+"""Chat model providers: a local Ollama server, ChatGPT plans, Claude and OpenAI-compatible APIs.
 
 Each provider lists its models and streams replies as text chunks. Failures raise
 :class:`~pdfchat.core.ai.AIError` with a message meant for the user.
@@ -14,7 +14,10 @@ from urllib.parse import urlparse
 
 import httpx
 
+from pdfchat import APP_NAME
+
 from . import AIError
+from .auth import USAGE_URL, ChatGPTAuth, SignInRequired
 from .ollama import base_url as ollama_base_url
 
 if TYPE_CHECKING:
@@ -36,7 +39,21 @@ _SNAPSHOT = re.compile(r"-\d{4}-\d{2}-\d{2}$")
 
 
 class SetupNeeded(AIError):
-    """A failure fixed in AI settings: a missing or rejected API key, or no Ollama server."""
+    """A failure fixed in AI settings: a missing or rejected API key or sign-in, or no Ollama."""
+
+
+class UsageLimitReached(AIError):
+    """A ChatGPT usage limit was reached, for the whole plan or for this app's share of it."""
+
+    manage_url = USAGE_URL
+    """Where the user reviews the limit; worth offering as the main way forward."""
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(
+            message
+            or f"You've reached a ChatGPT usage limit, for your plan or for {APP_NAME}. "
+            f"You can review it in ChatGPT settings: {USAGE_URL}"
+        )
 
 
 class ChatProvider(Protocol):
@@ -336,15 +353,210 @@ class AnthropicProvider(_HTTPProvider):
         return AIError(f"{self.name}: {error.get('message') or kind or 'the request failed'}")
 
 
+class TokenSource(Protocol):
+    """Hands out OAuth access tokens, such as :class:`~pdfchat.core.ai.auth.ChatGPTAuth`."""
+
+    def access_token(self, *, rejected: str | None = None) -> str:
+        """A current token, renewed when ``rejected`` (just refused by the API) is still it."""
+        ...
+
+
+class ChatGPTProvider(_HTTPProvider):
+    """ChatGPT models paid for by the user's ChatGPT plan, after Sign in with ChatGPT.
+
+    Requests go to OpenAI's Responses API with the sign-in's access token. That route wants
+    ``store: false`` and ``stream: true``, the whole conversation in ``input``, the system
+    prompt in ``instructions`` (system messages are refused) and none of the tuning fields.
+    See https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations
+    """
+
+    id = "chatgpt"
+    name = "ChatGPT"
+    FALLBACK_MODEL = "gpt-6.1-sol"
+    """The model OpenAI's guide uses, until the account's own list arrives."""
+    UNAVAILABLE = frozenset(
+        {"subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable"}
+    )
+
+    def __init__(
+        self,
+        auth: TokenSource,
+        *,
+        base_url: str = OPENAI_URL,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        super().__init__(base_url, transport)
+        self._auth = auth
+        self._labels: dict[str, str] = {}
+
+    @property
+    def default_model(self) -> str:
+        """The first model of the account's list, which OpenAI orders, or the fallback."""
+        return self._models[0] if self._models else self.FALLBACK_MODEL
+
+    def label(self, model: str) -> str:
+        """The name OpenAI shows for ``model``, e.g. "GPT-6.1 Sol" for "gpt-6.1-sol"."""
+        return self._labels.get(model, model)
+
+    def list_models(self) -> list[str]:
+        """The account's own models, in OpenAI's order, leaving out those not meant for lists."""
+        with self._errors():
+            body = self._get_signed("/models")
+            entries = body.get("models")
+            if entries is None:  # the API's usual list shape
+                data = body.get("data") or []
+                entries = [{"slug": e.get("id")} for e in data if isinstance(e, dict)]
+            models, labels = [], {}
+            for entry in entries:
+                slug = entry.get("slug") if isinstance(entry, dict) else None
+                if not slug or entry.get("visibility", "list") != "list" or slug in labels:
+                    continue
+                models.append(slug)
+                labels[slug] = str(entry.get("display_name") or slug)
+        self._models, self._labels = models, labels
+        return list(models)
+
+    def stream(self, messages: list[dict[str, str]], model: str, *, system: str) -> Iterator[str]:
+        body = {
+            "model": model,
+            "instructions": system,
+            "input": [
+                {
+                    "role": "developer" if m["role"] == "system" else m["role"],
+                    "content": m["content"],
+                }
+                for m in messages
+            ],
+            "store": False,
+            "stream": True,
+        }
+        with self._errors(), closing(self._post_lines("/responses", body, model)) as lines:
+            for event, data in sse_events(lines):
+                payload = json.loads(data)
+                kind = payload.get("type") or event
+                if kind in ("response.output_text.delta", "response.refusal.delta"):
+                    if text := payload.get("delta"):
+                        yield text
+                elif kind == "response.completed":
+                    return
+                elif kind == "response.failed":
+                    raise self._stream_error((payload.get("response") or {}).get("error") or {})
+                elif kind == "response.incomplete":
+                    details = (payload.get("response") or {}).get("incomplete_details") or {}
+                    reason = str(details.get("reason") or "").replace("_", " ")
+                    raise AIError(f"ChatGPT stopped before finishing the answer{_aside(reason)}.")
+                elif kind == "error":
+                    error = payload.get("error")
+                    raise self._stream_error(error if isinstance(error, dict) else payload)
+        raise AIError("The connection to ChatGPT ended before the answer was finished. Try again.")
+
+    def _signed_client(self, timeout: httpx.Timeout, rejected: str | None) -> httpx.Client:
+        """A client sending a current access token; a renewed one when ``rejected`` was refused.
+
+        The token goes with each client rather than on the provider, since models may be
+        listed on one thread while an answer streams on another.
+        """
+        try:
+            token = self._auth.access_token(rejected=rejected)
+        except SignInRequired as exc:
+            raise SetupNeeded(str(exc)) from None
+        client = self._client(timeout)
+        client.headers["Authorization"] = f"Bearer {token}"
+        return client
+
+    def _get_signed(self, path: str) -> dict:
+        """GET ``path``, renewing the sign-in and trying once more if it's refused."""
+        rejected = None
+        while True:
+            with self._signed_client(LIST_TIMEOUT, rejected) as http:
+                response = http.get(path)
+                if response.status_code == 401 and rejected is None:
+                    rejected = http.headers["Authorization"].removeprefix("Bearer ")
+                    continue
+            if response.status_code != 200:
+                raise self._failure(response)
+            body = response.json()
+            if not isinstance(body, dict):
+                raise ValueError("expected a JSON object")
+            return body
+
+    def _post_lines(self, path: str, body: dict, model: str) -> Iterator[str]:
+        rejected = None
+        while True:
+            with (
+                self._signed_client(STREAM_TIMEOUT, rejected) as http,
+                http.stream("POST", path, json=body) as reply,
+            ):
+                if reply.status_code == 401 and rejected is None:
+                    reply.read()  # the token may have been revoked or expired: renew it once
+                    rejected = http.headers["Authorization"].removeprefix("Bearer ")
+                    continue
+                if reply.status_code != 200:
+                    reply.read()
+                    raise self._failure(reply, model)
+                yield from reply.iter_lines()
+                return
+
+    def _failure(self, response: httpx.Response, model: str | None = None) -> AIError:
+        detail, code = _error_detail(response)
+        status = response.status_code
+        if code == "subscription_sharing_usage_limit_exceeded":
+            return UsageLimitReached()
+        if code == "subscription_sharing_user_not_eligible":
+            return SetupNeeded(
+                f"Your ChatGPT plan can't be used in {APP_NAME}{_aside(detail)}. "
+                "You can add an OpenAI API key in AI Settings instead."
+            )
+        if status == 401:
+            return SetupNeeded(
+                f"ChatGPT didn't accept your sign-in{_aside(detail)}. "
+                "Sign in with ChatGPT again in AI Settings."
+            )
+        if code in self.UNAVAILABLE or status == 503:
+            return AIError(
+                "ChatGPT plan use isn't available right now. Try again in a few minutes."
+            )
+        if code == "subscription_sharing_unsupported_capability":
+            return AIError(f"Your ChatGPT plan can't be used for this{_aside(detail)}.")
+        if status == 403:
+            return AIError(f"ChatGPT refused the request{_aside(detail)}.")
+        return super()._failure(response, model)
+
+    def _stream_error(self, error: dict) -> AIError:
+        code = str(error.get("code") or error.get("type") or "")
+        message = str(error.get("message") or "")
+        if code == "subscription_sharing_usage_limit_exceeded":
+            return UsageLimitReached()
+        if code == "subscription_sharing_user_not_eligible":
+            return SetupNeeded(
+                f"Your ChatGPT plan can't be used in {APP_NAME}{_aside(message)}. "
+                "You can add an OpenAI API key in AI Settings instead."
+            )
+        if code in self.UNAVAILABLE:
+            return AIError(
+                "ChatGPT plan use isn't available right now. Try again in a few minutes."
+            )
+        if code in ("rate_limit_exceeded", "rate_limit_error"):
+            return AIError(f"Rate limited by {self.name}, try again shortly.")
+        return AIError(f"{self.name}: {message or code or 'the request failed'}")
+
+
 def available_providers(
     store: "KeyStore",
     *,
     ollama_host: str | None = None,
     openai_base_url: str | None = None,
     transport: httpx.BaseTransport | None = None,
+    chatgpt: ChatGPTAuth | None = None,
 ) -> list[ChatProvider]:
-    """Ollama always (it may not be running), plus each cloud provider with a stored key."""
+    """Ollama always (it may not be running), then ChatGPT when signed in with plan use
+    allowed, then each provider with a stored API key: Claude, then OpenAI or a compatible
+    server. ``chatgpt`` is the ChatGPT sign-in to use; by default this computer's."""
     providers: list[ChatProvider] = [OllamaProvider(ollama_host, transport=transport)]
+    auth = chatgpt if chatgpt is not None else ChatGPTAuth(store, transport=transport)
+    account = auth.account()
+    if account is not None and account.plan_enabled:
+        providers.append(ChatGPTProvider(auth, transport=transport))
     if key := store.get(AnthropicProvider.id):
         providers.append(AnthropicProvider(key, transport=transport))
     if key := store.get(OpenAIProvider.id):
@@ -382,6 +594,8 @@ def _error_detail(response: httpx.Response) -> tuple[str, str]:
     error = body.get("error") if isinstance(body, dict) else None
     if isinstance(error, dict):
         return str(error.get("message") or ""), str(error.get("code") or error.get("type") or "")
+    if error is None and isinstance(body, dict) and isinstance(body.get("detail"), str):
+        return body["detail"], ""  # e.g. ChatGPT plan admission: {"detail": "..."}
     return str(error or ""), ""
 
 

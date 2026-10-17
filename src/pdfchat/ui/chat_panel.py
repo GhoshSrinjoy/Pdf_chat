@@ -2,6 +2,7 @@
 
 import contextlib
 import logging
+import math
 import re
 import threading
 from collections.abc import Callable
@@ -12,25 +13,42 @@ from pathlib import Path
 from string import Template
 
 import shiboken6
-from PySide6.QtCore import QByteArray, QObject, QSize, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import (
+    QByteArray,
+    QMimeData,
+    QObject,
+    QPointF,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    QUrl,
+    Signal,
+    Slot,
+)
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
     QFocusEvent,
     QFont,
+    QFontMetricsF,
     QGuiApplication,
     QIcon,
     QKeyEvent,
     QPainter,
+    QPainterPath,
+    QPaintEvent,
+    QPalette,
+    QPen,
     QPixmap,
+    QResizeEvent,
     QShowEvent,
-    QTextCharFormat,
-    QTextCursor,
-    QTextDocument,
-    QTextFormat,
+    QTextOption,
+    QWheelEvent,
 )
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QFrame,
@@ -41,6 +59,10 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
+    QStyle,
+    QStyleOptionComboBox,
+    QStylePainter,
+    QTextBrowser,
     QTextEdit,
     QToolButton,
     QVBoxLayout,
@@ -48,17 +70,20 @@ from PySide6.QtWidgets import (
 )
 
 from pdfchat.core.ai import AIError
+from pdfchat.core.ai.auth import USAGE_URL, ChatGPTAuth
 from pdfchat.core.ai.context import CLOUD_BUDGET, LOCAL_BUDGET, build_messages
-from pdfchat.core.ai.providers import ChatProvider, SetupNeeded
+from pdfchat.core.ai.providers import ChatProvider, SetupNeeded, UsageLimitReached
 from pdfchat.core.ai.secrets import KeyStore
 from pdfchat.core.engine import DocumentInfo, EngineError
 from pdfchat.core.worker import EngineClient
+from pdfchat.ui import chat_render
 from pdfchat.ui.ai_settings import (
     SKIP_UPLOAD_PROMPT_KEY,
     AISettingsDialog,
     configured_providers,
     run_in_background,
 )
+from pdfchat.ui.chat_render import RenderStyle, render
 from pdfchat.ui.icons import ICONS
 from pdfchat.ui.settings import open_settings
 from pdfchat.ui.theme import current_theme
@@ -72,49 +97,66 @@ MODEL_KEY = "ai/model"
 TEXT_TIMEOUT = 120.0
 """Seconds to wait for one page's text from the engine."""
 MAX_PROMPT_LINES = 6
-MARKDOWN = QTextDocument.MarkdownFeature.MarkdownDialectGitHub | (
-    QTextDocument.MarkdownFeature.MarkdownNoHTML
-)
+SIDE_MARGIN = 16
+"""Space between the panel's edges and the conversation."""
+BUBBLE_WIDTH = 0.85
+"""The widest a question bubble gets, as a share of the conversation's width."""
+BUBBLE_RADIUS = 17.0
+CHATGPT = "chatgpt"
+"""The id of the provider that uses the reader's ChatGPT plan."""
 
-_CITATION = re.compile(r"\[(?:pp?|pages?)\.?\s*(\d+)(?:\s*[^\w\s\]]\s*(\d+))?\]", re.IGNORECASE)
-"""[p. 4], [p. 4-5], [pp. 4-5] with any dash, or [p. 4, 6]; links go to the first page."""
 _THINKING = re.compile(r"<think>.*?(?:</think>|$)", re.DOTALL)
 
 STYLE_SHEET = Template("""
 QComboBox#chatModel {
-    background: transparent; color: $text; border: none; border-radius: 7px;
-    padding: 4px 8px; font-weight: 600;
+    background: transparent; color: $text; border: none; border-radius: 8px;
+    padding: 5px 8px; font-weight: 600;
 }
 QComboBox#chatModel:hover, QComboBox#chatModel:on { background: $hover; }
+QComboBox#chatModel::drop-down { width: 0px; border: none; }
+QComboBox#chatModel::down-arrow { image: none; width: 0px; height: 0px; }
 QComboBox#chatModel QAbstractItemView {
     background: $surface; color: $text; border: 1px solid $separator; padding: 4px;
     outline: none; selection-background-color: $accent; selection-color: $accent_text;
 }
-QToolButton#chatTool { background: transparent; border: none; border-radius: 7px; padding: 5px; }
+QToolButton#chatTool { background: transparent; border: none; border-radius: 8px; padding: 5px; }
 QToolButton#chatTool:hover { background: $hover; }
 QToolButton#chatTool:pressed { background: $pressed; }
 QScrollArea#chatScroll, QWidget#chatColumn { background: transparent; }
-QFrame#userBubble { background: $accent; border: none; border-radius: 14px; }
-QLabel#userText { color: $accent_text; }
-QLabel#userQuote { color: $user_quote; }
-QFrame#replyBubble { background: $surface; border: 1px solid $separator; border-radius: 14px; }
-QLabel#replyText { color: $text; }
+QTextBrowser#userText, QTextBrowser#userQuote, QTextBrowser#replyText, QTextBrowser#errorText {
+    background: transparent; border: none; color: $text;
+    selection-background-color: $selection; selection-color: $text;
+}
+QTextBrowser#userQuote { color: $secondary; }
+QFrame#userBubble { background: transparent; border: none; }
+QFrame#replyBubble { background: transparent; border: none; }
 QLabel#replyStatus { color: $secondary; }
 QFrame#errorBubble { background: $error_fill; border: 1px solid $error_edge; border-radius: 14px; }
-QLabel#errorText { color: $text; }
 QToolButton#bubbleAction {
-    background: transparent; border: none; border-radius: 5px; padding: 3px;
+    background: transparent; border: none; border-radius: 6px; padding: 4px;
 }
 QToolButton#bubbleAction:hover { background: $hover; }
+QPushButton#errorAction {
+    background: $accent; color: $accent_text; border: none; border-radius: 8px;
+    padding: 6px 14px; font-weight: 600;
+}
+QPushButton#errorAction:hover { background: $accent_hover; }
 QLabel#chatEmptyTitle { color: $text; font-size: 13pt; font-weight: 600; }
-QLabel#chatNotice, QLabel#chatCaption { color: $secondary; }
+QLabel#chatNotice, QLabel#chatCaption, QLabel#chatPlan { color: $secondary; }
+QPushButton#chatgptButton {
+    background: $brand; color: $brand_text; border: none; border-radius: 9px;
+    padding: 8px 18px; font-weight: 600;
+}
+QPushButton#chatgptButton:hover { background: $brand_hover; }
+QPushButton#chatLink { background: transparent; border: none; color: $accent; padding: 3px 6px; }
+QPushButton#chatLink:hover { text-decoration: underline; }
 QPushButton#chatChip {
     background: $surface; color: $text; border: 1px solid $separator_strong;
     border-radius: 15px; padding: 6px 14px;
 }
 QPushButton#chatChip:hover { background: $hover_surface; }
 QPushButton#chatChip:disabled { color: $secondary; }
-QFrame#chatInput { background: $surface; border: 1px solid $separator_strong; border-radius: 12px; }
+QFrame#chatInput { background: $surface; border: 1px solid $separator_strong; border-radius: 18px; }
 QFrame#chatInput[focused="true"] { border: 1px solid $accent; }
 QTextEdit#chatPrompt {
     background: transparent; color: $text; border: none; selection-background-color: $accent;
@@ -126,17 +168,9 @@ QToolButton#chatSend:disabled { background: $accent_faded; }
 
 
 def render_markdown(text: str, page_count: int, font: QFont) -> str:
-    """Rich text for a reply: Markdown with page citations turned into ``page:N`` links."""
-
-    def link(match: re.Match) -> str:
-        if not 1 <= int(match.group(1)) <= page_count:
-            return match.group(0)
-        return f"[\\[{match.group(0)[1:-1]}\\]](page:{match.group(1)})"
-
-    document = QTextDocument()
-    document.setDefaultFont(font)
-    document.setMarkdown(_CITATION.sub(link, text), MARKDOWN)
-    _fit_to_panel(document)
+    """Rich text for a reply: Markdown with typeset math and page citations as ``page:N``
+    links. The panel itself shows :func:`chat_render.render`'s document directly."""
+    document = render(text, page_count, RenderStyle.from_theme(font))
     return document.toHtml().replace("</style>", "a { text-decoration: none; }\n</style>", 1)
 
 
@@ -176,20 +210,18 @@ class ChatPanel(QWidget):
         self._conversations: dict[int, _Conversation] = {}
         self._texts: dict[int, list[str]] = {}
         self._send_icons: dict[str, QIcon] = {}
+        self._warmed_up = False
+        self._signed_out = True  # no ChatGPT account, as of the last provider refresh
 
-        self._picker = QComboBox(objectName="chatModel")
-        self._picker.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
-        )
-        self._picker.setMinimumContentsLength(8)
-        self._picker.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._picker.setToolTip("Model")
+        self._picker = _ModelPicker()
         self._picker.activated.connect(self._picked)
         self._settings_button = _tool_button("AI settings", self.show_settings)
         self._new_button = _tool_button("New chat", self.new_chat)
         header = QHBoxLayout()
+        header.setContentsMargins(SIDE_MARGIN - 8, 8, SIDE_MARGIN - 6, 4)
         header.setSpacing(2)
-        header.addWidget(self._picker, 1)
+        header.addWidget(self._picker)
+        header.addStretch(1)
         header.addWidget(self._settings_button)
         header.addWidget(self._new_button)
 
@@ -214,7 +246,7 @@ class ChatPanel(QWidget):
         self._send.clicked.connect(self._send_or_stop)
         self._input = QFrame(objectName="chatInput")
         row = QHBoxLayout(self._input)
-        row.setContentsMargins(10, 5, 5, 5)
+        row.setContentsMargins(14, 4, 5, 4)
         row.setSpacing(6)
         row.addWidget(self._prompt, 1)
         row.addWidget(self._send, 0, Qt.AlignmentFlag.AlignBottom)
@@ -225,14 +257,27 @@ class ChatPanel(QWidget):
         )
         caption.setWordWrap(True)
         _smaller(caption)
+        self._plan = QLabel(objectName="chatPlan", alignment=Qt.AlignmentFlag.AlignCenter)
+        self._plan.setWordWrap(True)
+        self._plan.setTextFormat(Qt.TextFormat.RichText)
+        self._plan.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
+        self._plan.linkActivated.connect(self._open_link)
+        self._plan.setToolTip(USAGE_URL)
+        self._plan.hide()
+        _smaller(self._plan)
+        composer = QVBoxLayout()
+        composer.setContentsMargins(SIDE_MARGIN - 4, 6, SIDE_MARGIN - 4, 8)
+        composer.setSpacing(5)
+        composer.addWidget(self._input)
+        composer.addWidget(self._plan)
+        composer.addWidget(caption)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout.setSpacing(0)
         layout.addLayout(header)
         layout.addWidget(self._stack, 1)
-        layout.addWidget(self._input)
-        layout.addWidget(caption)
+        layout.addLayout(composer)
 
         current_theme().changed.connect(self._apply_theme)
         self._apply_theme()
@@ -327,12 +372,28 @@ class ChatPanel(QWidget):
     def refresh_providers(self) -> None:
         """Re-read keys and addresses, then list each provider's models in the background."""
         self._providers = list(self._factory(self._store))
+        self._signed_out = self._chatgpt_account() is None
         self._models = {}
         self._problems = {}
         self._listing += 1
         for provider in self._providers:
             run_in_background(provider.list_models, partial(self._listed, self._listing, provider))
         self._fill_picker()
+
+    def _continue_with_chatgpt(self) -> None:
+        """Sign in with ChatGPT through AI settings, then pick up the new provider."""
+        dialog = AISettingsDialog(self._store, self)
+        dialog.start_chatgpt_sign_in()
+        dialog.exec()
+        dialog.deleteLater()
+        self.refresh_providers()
+
+    def _chatgpt_account(self) -> object | None:
+        try:
+            return ChatGPTAuth(self._store).account()
+        except Exception as exc:  # an unreadable sign-in counts as none
+            log.warning("Couldn't read the ChatGPT sign-in", exc_info=exc)
+            return None
 
     # Asking
 
@@ -371,7 +432,7 @@ class ChatPanel(QWidget):
         selection: str | None,
     ) -> None:
         info = conversation.info
-        conversation.view.add(_aligned_right(_UserBubble(question, selection)))
+        conversation.view.add(_UserRow(_UserBubble(question, selection)))
         reply = _ReplyBubble(info.page_count)
         reply.link_activated.connect(self._open_link)
         conversation.view.add(reply)
@@ -416,7 +477,11 @@ class ChatPanel(QWidget):
         if not reply.text():
             conversation.view.remove(reply)
         message, fixable = _describe(error)
-        conversation.view.add(_ErrorBubble(message, self.show_settings if fixable else None))
+        action = None
+        if isinstance(error, UsageLimitReached):
+            action = ("Manage usage", partial(self._open_link, error.manage_url))
+        bubble = _ErrorBubble(message, self.show_settings if fixable else None, action)
+        conversation.view.add(bubble)
         self._end(conversation)
 
     def _end(self, conversation: "_Conversation") -> None:
@@ -506,6 +571,7 @@ class ChatPanel(QWidget):
         index = self._index_of(remembered)
         picker.setCurrentIndex(index if index >= 0 else self._automatic_index())
         picker.blockSignals(False)
+        picker.updateGeometry()
         self._update_state()
 
     def _label(self, provider: ChatProvider, model: str) -> str:
@@ -513,7 +579,9 @@ class ChatPanel(QWidget):
             return f"{provider.name} · not running"
         if self._models.get(provider.id) == []:
             return f"{provider.name} · no models"
-        return f"{provider.name} · {model.removesuffix(':latest')}"
+        label = getattr(provider, "label", None)  # e.g. ChatGPT's "GPT-6.1 Sol"
+        name = label(model) if callable(label) else model.removesuffix(":latest")
+        return f"{provider.name} · {name}"
 
     def _index_of(self, choice: tuple[str, str]) -> int:
         return next(
@@ -551,7 +619,7 @@ class ChatPanel(QWidget):
     def _build_empty_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(8, 0, 8, 0)
+        layout.setContentsMargins(SIDE_MARGIN, 0, SIDE_MARGIN, 0)
         layout.setSpacing(8)
         layout.addStretch(2)
         layout.addWidget(IconLabel("sparkles", 34))
@@ -584,6 +652,23 @@ class ChatPanel(QWidget):
         self._notice_button.clicked.connect(lambda _checked=False: self.show_settings())
         layout.addWidget(self._notice)
         layout.addWidget(self._notice_button, alignment=Qt.AlignmentFlag.AlignHCenter)
+        # With no model to answer: ChatGPT's own button (black or white, as OpenAI asks),
+        # then the other ways to get one, which AI settings explains.
+        self._chatgpt_button = QPushButton("Continue with ChatGPT", objectName="chatgptButton")
+        self._chatgpt_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._chatgpt_button.clicked.connect(lambda _checked=False: self._continue_with_chatgpt())
+        self._setup = QWidget()
+        setup = QVBoxLayout(self._setup)
+        setup.setContentsMargins(0, 2, 0, 0)
+        setup.setSpacing(0)
+        for text in ("Use a local model", "Add a Claude API key"):
+            link = QPushButton(text, objectName="chatLink")
+            link.setCursor(Qt.CursorShape.PointingHandCursor)
+            link.clicked.connect(lambda _checked=False: self.show_settings())
+            setup.addWidget(link, alignment=Qt.AlignmentFlag.AlignHCenter)
+        layout.addSpacing(2)
+        layout.addWidget(self._chatgpt_button, alignment=Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self._setup)
         layout.addStretch(3)
         return page
 
@@ -610,17 +695,32 @@ class ChatPanel(QWidget):
 
     def _update_notice(self) -> None:
         text = ""
-        if choice := self._choice():
+        choice = self._choice()
+        if choice is not None:
             provider = choice[0]
             if problem := self._problems.get(provider.id):
                 text = str(problem)
                 if provider.local:
-                    text += " You can also add an API key for Claude or OpenAI."
+                    others = "sign in with ChatGPT, or add" if self._signed_out else "add"
+                    text += f" You can also {others} an API key for Claude or OpenAI."
             elif self._models.get(provider.id) == []:
                 text = "No local models are installed yet. Run: ollama pull llama3"
+        stuck = self._no_usable_model()
         self._notice.setText(text)
         self._notice.setVisible(bool(text))
-        self._notice_button.setVisible(bool(text))
+        self._notice_button.setVisible(bool(text) and not stuck)
+        self._chatgpt_button.setVisible(stuck and self._signed_out)
+        self._setup.setVisible(stuck)
+        self._plan.setVisible(choice is not None and choice[0].id == CHATGPT)
+
+    def _no_usable_model(self) -> bool:
+        """Whether every provider failed or has no models, once they have all answered."""
+        if self._providers is None:
+            return False
+        return all(
+            provider.id in self._problems or self._models.get(provider.id) == []
+            for provider in self._providers
+        )
 
     def _show_focus(self, focused: bool) -> None:
         self._input.setProperty("focused", focused)
@@ -633,15 +733,24 @@ class ChatPanel(QWidget):
         theme = current_theme()
         colors = theme.colors
         red = "#ff453a" if theme.dark else "#ff3b30"
+        # ChatGPT's sign-in button comes in black or white only.
+        brand = (
+            ("#ffffff", "#0d0d0d", "#e3e3e3") if theme.dark else ("#0d0d0d", "#ffffff", "#333333")
+        )
         self.setStyleSheet(
             STYLE_SHEET.substitute(
                 asdict(colors),
                 accent_faded=_rgba(colors.accent, 110),
-                user_quote=_rgba(colors.accent_text, 205),
+                selection=_rgba(colors.accent, 90 if theme.dark else 70),
                 error_fill=_rgba(red, 34),
                 error_edge=_rgba(red, 90),
+                brand=brand[0],
+                brand_text=brand[1],
+                brand_hover=brand[2],
             )
         )
+        link = f'<a href="{USAGE_URL}" style="color: {colors.accent}; text-decoration: none">'
+        self._plan.setText(f"Using your ChatGPT plan · {link}Manage usage</a>")
         self._settings_button.setIcon(theme.icon("settings"))
         self._new_button.setIcon(theme.icon("new-chat"))
         self._send_icons = {
@@ -653,6 +762,9 @@ class ChatPanel(QWidget):
         super().showEvent(event)
         if self._providers is None:
             self.refresh_providers()
+        if not self._warmed_up:  # load the math typesetter before the first formula arrives
+            self._warmed_up = True
+            threading.Thread(target=chat_render.warm_up, name="pdfchat-math", daemon=True).start()
 
 
 @dataclass(frozen=True)
@@ -800,6 +912,52 @@ def _describe(error: Exception) -> tuple[str, bool]:
     return f"Something went wrong: {error}", False
 
 
+class _ModelPicker(QComboBox):
+    """The model menu, drawn as its name and a small chevron like a macOS pop-up button."""
+
+    def __init__(self) -> None:
+        super().__init__(objectName="chatModel")
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(4)
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self.setToolTip("Model")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.currentIndexChanged.connect(self.updateGeometry)
+
+    def sizeHint(self) -> QSize:
+        width = self.fontMetrics().horizontalAdvance(self.currentText())
+        return QSize(width + 34, super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(72, super().minimumSizeHint().height())
+
+    def paintEvent(self, _event: QPaintEvent) -> None:
+        painter = QStylePainter(self)
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        option.currentText = ""
+        option.currentIcon = QIcon()
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+        area = self.rect().adjusted(8, 0, -8, 0)
+        metrics = self.fontMetrics()
+        text = metrics.elidedText(
+            self.currentText(), Qt.TextElideMode.ElideRight, area.width() - 14
+        )
+        painter.setPen(self.palette().color(QPalette.ColorRole.Text))
+        painter.drawText(area, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+        x = area.left() + metrics.horizontalAdvance(text) + 6
+        y = self.rect().center().y() + 0.5
+        pen = QPen(QColor(current_theme().colors.secondary), 1.5)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        chevron = QPainterPath(QPointF(x, y - 2))
+        chevron.lineTo(x + 3.5, y + 1.5)
+        chevron.lineTo(x + 7, y - 2)
+        painter.drawPath(chevron)
+
+
 class _PromptEdit(QTextEdit):
     """The question box: Enter sends, Shift+Enter starts a new line, grows to six lines."""
 
@@ -813,7 +971,7 @@ class _PromptEdit(QTextEdit):
         self.setPlaceholderText("Ask about this PDF…")
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.document().setDocumentMargin(3)
+        self.document().setDocumentMargin(4)
         self.document().documentLayout().documentSizeChanged.connect(self._fit)
         self._fit()
 
@@ -844,7 +1002,7 @@ class _PromptEdit(QTextEdit):
 
 
 class _ConversationView(QScrollArea):
-    """A scrolling column of bubbles that follows new text unless the reader scrolled up."""
+    """A scrolling column of messages that follows new text unless the reader scrolled up."""
 
     def __init__(self) -> None:
         super().__init__(objectName="chatScroll", widgetResizable=True)
@@ -852,8 +1010,8 @@ class _ConversationView(QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         column = QWidget(objectName="chatColumn")
         self._layout = QVBoxLayout(column)
-        self._layout.setContentsMargins(0, 2, 6, 6)
-        self._layout.setSpacing(10)
+        self._layout.setContentsMargins(SIDE_MARGIN, 10, SIDE_MARGIN, 16)
+        self._layout.setSpacing(18)
         self._layout.addStretch(1)
         self.setWidget(column)
         self._follow = True
@@ -883,27 +1041,179 @@ class _ConversationView(QScrollArea):
         self._follow = value >= self.verticalScrollBar().maximum() - 24
 
     def _grown(self, _minimum: int, maximum: int) -> None:
+        # The scroll bar takes its width out of the right margin, so text never reflows.
+        bar = self.verticalScrollBar().sizeHint().width()
+        right = max(4, SIDE_MARGIN - bar) if maximum > 0 else SIDE_MARGIN
+        margins = self._layout.contentsMargins()
+        if margins.right() != right:
+            margins.setRight(right)
+            self._layout.setContentsMargins(margins)
         if self._follow:
             self.verticalScrollBar().setValue(maximum)
 
 
+class _TextView(QTextBrowser):
+    """Selectable text that wraps anywhere, even inside long words and URLs, and is exactly as
+    tall as its content: the conversation scrolls, never the text."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(objectName=name)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.setOpenLinks(False)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.viewport().setAutoFillBackground(False)
+        self.document().setDocumentMargin(0)
+        self._style: RenderStyle | None = None
+        self._decorations: list[chat_render.Decoration] | None = None
+        self._natural = 0
+        self._watched: QObject | None = None
+        self._watch()
+
+    def show_markdown(self, text: str, page_count: int, style: RenderStyle) -> None:
+        """Render ``text`` as Markdown with typeset math and page links."""
+        document = render(text, page_count, style)
+        self._style = style
+        self.setFont(style.font)  # a QTextEdit gives its document the widget's font
+        document.setParent(self)
+        old = self.document()
+        ours = old.parent() is self  # the first one belongs to Qt, which deletes it itself
+        self.setDocument(document)
+        if ours:
+            old.deleteLater()
+        self._watch()
+        self._fit()
+
+    def show_plain(self, text: str) -> None:
+        self._style = None
+        self.setPlainText(text)
+        self.document().setDocumentMargin(0)
+        metrics = QFontMetricsF(self.font())
+        widest = max((metrics.horizontalAdvance(line) for line in text.splitlines()), default=0)
+        self._natural = math.ceil(widest) + 2
+        self.updateGeometry()
+        self._fit()
+
+    def natural_width(self) -> int:
+        """The width plain text needs without wrapping."""
+        return self._natural
+
+    def sizeHint(self) -> QSize:
+        return QSize(self._natural or super().sizeHint().width(), self.height())
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(24, self.height())
+
+    def createMimeDataFromSelection(self) -> QMimeData:
+        """Copy formulas as their TeX and citations as written, not as pictures."""
+        cursor = self.textCursor()
+        data = QMimeData()
+        start, end = cursor.selectionStart(), cursor.selectionEnd()
+        data.setText(chat_render.document_text(self.document(), start, end))
+        return data
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        """Scroll the conversation instead: this view is never taller than its text."""
+        area = self.parentWidget()
+        while area is not None and not isinstance(area, QScrollArea):
+            area = area.parentWidget()
+        if area is None:
+            event.ignore()
+            return
+        QApplication.sendEvent(area.viewport(), event)
+        event.accept()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._decorations = None
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        if self._style is not None:
+            if self._decorations is None:
+                self._decorations = chat_render.decorations(self.document())
+            if self._decorations:
+                painter = QPainter(self.viewport())
+                painter.translate(
+                    -self.horizontalScrollBar().value(), -self.verticalScrollBar().value()
+                )
+                chat_render.paint_decorations(
+                    painter, self._decorations, self._style, QRectF(event.rect())
+                )
+                painter.end()
+        super().paintEvent(event)
+
+    def _watch(self) -> None:
+        layout = self.document().documentLayout()
+        if layout is not self._watched:
+            self._watched = layout
+            layout.documentSizeChanged.connect(self._fit)
+
+    def _fit(self, *_args: object) -> None:
+        if not shiboken6.isValid(self):
+            return
+        self._decorations = None
+        height = math.ceil(self.document().size().height())
+        if self.minimumHeight() != height or self.maximumHeight() != height:
+            self.setFixedHeight(height)
+
+
 class _UserBubble(QFrame):
-    """The reader's question, in the accent colour."""
+    """The reader's question in a rounded bubble, as wide as its text."""
 
     def __init__(self, text: str, selection: str | None = None) -> None:
         super().__init__(objectName="userBubble")
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setContentsMargins(13, 8, 13, 8)
         layout.setSpacing(4)
+        self._views: list[_TextView] = []
         if selection:
-            quote = _text_label(f"“{_shorten(selection, 280)}”", "userQuote")
+            quote = _TextView("userQuote")
             _smaller(quote)
-            layout.addWidget(quote)
-        layout.addWidget(_text_label(text, "userText"))
+            quote.show_plain(f"“{_shorten(selection, 280)}”")
+            self._views.append(quote)
+        question = _TextView("userText")
+        question.show_plain(text)
+        self._views.append(question)
+        for view in self._views:
+            layout.addWidget(view)
+
+    def paintEvent(self, _event: QPaintEvent) -> None:
+        # Painted here: a style sheet drops the rounding of a one-line bubble altogether.
+        theme = current_theme()
+        fill = QColor(255, 255, 255, 20) if theme.dark else QColor(theme.colors.surface)
+        rect = QRectF(self.rect())
+        radius = min(BUBBLE_RADIUS, rect.height() / 2)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(fill)
+        painter.drawRoundedRect(rect, radius, radius)
+
+
+class _UserRow(QWidget):
+    """Holds a question bubble at the right, taking at most 85% of the conversation's width."""
+
+    def __init__(self, bubble: _UserBubble) -> None:
+        super().__init__()
+        self._bubble = bubble
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addStretch(1)
+        layout.addWidget(bubble)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._bubble.setMaximumWidth(max(48, round(self.width() * BUBBLE_WIDTH)))
 
 
 class _ReplyBubble(QFrame):
-    """An answer on the surface colour, rendered as Markdown while it streams in."""
+    """An answer as clean full-width text: Markdown with typeset math, rendered as it streams
+    in, with a copy button once it is complete."""
 
     link_activated = Signal(str)
 
@@ -911,17 +1221,16 @@ class _ReplyBubble(QFrame):
         super().__init__(objectName="replyBubble")
         self._page_count = page_count
         self._raw = ""
+        self._shown: str | None = None
+        self._style: RenderStyle | None = None
         self._status = QLabel("Thinking…", objectName="replyStatus")
-        self._label = _text_label("", "replyText", rich=True)
-        self._label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-            | Qt.TextInteractionFlag.LinksAccessibleByMouse
-        )
-        self._label.setOpenExternalLinks(False)
-        self._label.linkActivated.connect(self.link_activated)
-        self._label.hide()
+        self._status.setWordWrap(True)
+        self._view = _TextView("replyText")
+        self._view.anchorClicked.connect(lambda url: self.link_activated.emit(url.toString()))
+        self._view.hide()
         self._copy = QToolButton(objectName="bubbleAction", toolTip="Copy")
-        self._copy.setIconSize(QSize(14, 14))
+        self._copy.setIconSize(QSize(15, 15))
+        self._copy.setCursor(Qt.CursorShape.PointingHandCursor)
         self._copy.clicked.connect(self._copy_text)
         self._copy.hide()
         self._render_timer = QTimer(self, singleShot=True)
@@ -930,10 +1239,10 @@ class _ReplyBubble(QFrame):
         self._copied_timer.timeout.connect(lambda: self._show_copy_icon("copy"))
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 9, 12, 6)
-        layout.setSpacing(2)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
         layout.addWidget(self._status)
-        layout.addWidget(self._label)
+        layout.addWidget(self._view)
         layout.addWidget(self._copy, alignment=Qt.AlignmentFlag.AlignLeft)
         current_theme().changed.connect(self._restyle)
         self._restyle()
@@ -945,7 +1254,7 @@ class _ReplyBubble(QFrame):
         """Add streamed text; redraws are coalesced, less often as the answer grows."""
         self._raw += chunk
         if not self._render_timer.isActive():
-            self._render_timer.start(min(max(33, len(self._raw) // 40), 250))
+            self._render_timer.start(min(max(40, len(self._raw) // 40), 250))
 
     def set_status(self, text: str) -> None:
         self._status.setText(text)
@@ -961,9 +1270,15 @@ class _ReplyBubble(QFrame):
             return
         text = self.text()
         self._status.setVisible(not text)
-        self._label.setVisible(bool(text))
-        if text:
-            self._label.setText(render_markdown(text, self._page_count, self._label.font()))
+        if not text:
+            self._view.hide()
+            return
+        if self._view.isHidden():
+            self._view.show()
+            self.layout().activate()  # lay the text out at its real width from the start
+        if text != self._shown:
+            self._shown = text
+            self._view.show_markdown(text, self._page_count, self._style)
 
     def _copy_text(self) -> None:
         QGuiApplication.clipboard().setText(self.text())
@@ -975,59 +1290,39 @@ class _ReplyBubble(QFrame):
 
     def _restyle(self) -> None:
         if shiboken6.isValid(self):
+            self._style = RenderStyle.from_theme(QGuiApplication.font())
             self._show_copy_icon("check" if self._copied_timer.isActive() else "copy")
+            self._shown = None
             self._render()
 
 
 class _ErrorBubble(QFrame):
-    """A failed answer, tinted red, optionally with a way into AI settings."""
+    """A failed answer, tinted red, optionally with a way into AI settings and a main
+    action, such as reviewing a usage limit."""
 
-    def __init__(self, message: str, on_settings: Callable[[], None] | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        on_settings: Callable[[], None] | None = None,
+        action: tuple[str, Callable[[], None]] | None = None,
+    ) -> None:
         super().__init__(objectName="errorBubble")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 9, 12, 9)
+        layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(8)
-        layout.addWidget(_text_label(message, "errorText"))
+        text = _TextView("errorText")
+        text.show_plain(message)
+        layout.addWidget(text)
+        if action is not None:
+            label, slot = action
+            button = QPushButton(label, objectName="errorAction")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda _checked=False: slot())
+            layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
         if on_settings is not None:
             button = QPushButton("Open AI Settings…")
             button.clicked.connect(lambda _checked=False: on_settings())
             layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
-
-
-def _aligned_right(widget: QWidget) -> QWidget:
-    row = QWidget()
-    layout = QHBoxLayout(row)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.addSpacing(36)
-    layout.addStretch(1)
-    layout.addWidget(widget)
-    return row
-
-
-class _Label(QLabel):
-    """A label whose plain text prefers its natural line width.
-
-    Selectable QLabels otherwise squeeze short text into a narrow, nearly square block.
-    """
-
-    def sizeHint(self) -> QSize:
-        if self.textFormat() != Qt.TextFormat.PlainText:
-            return super().sizeHint()
-        metrics = self.fontMetrics()
-        lines = self.text().splitlines()
-        width = max((metrics.horizontalAdvance(line) for line in lines), default=0)
-        margins = self.contentsMargins()
-        width += margins.left() + margins.right() + 2 * self.margin() + 2
-        return QSize(width, self.heightForWidth(width))
-
-
-def _text_label(text: str, name: str, *, rich: bool = False) -> QLabel:
-    label = _Label(text, objectName=name)
-    label.setTextFormat(Qt.TextFormat.RichText if rich else Qt.TextFormat.PlainText)
-    label.setWordWrap(True)
-    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-    label.setMinimumWidth(1)  # a long word or URL must not widen the panel
-    return label
 
 
 def _tool_button(tip: str, slot: Callable[[], None]) -> QToolButton:
@@ -1038,10 +1333,10 @@ def _tool_button(tip: str, slot: Callable[[], None]) -> QToolButton:
     return button
 
 
-def _smaller(label: QLabel) -> None:
-    font = label.font()
+def _smaller(widget: QWidget) -> None:
+    font = widget.font()
     font.setPointSizeF(font.pointSizeF() * 0.85)
-    label.setFont(font)
+    widget.setFont(font)
 
 
 def _shorten(text: str, limit: int) -> str:
@@ -1067,47 +1362,3 @@ def _tinted_icon(name: str, color: str) -> QIcon:
         painter.end()
         icon.addPixmap(pixmap)
     return icon
-
-
-def _fit_to_panel(document: QTextDocument) -> None:
-    """Suit Markdown to a narrow panel: modest headings, wrapped code on a soft background."""
-    shade = QColor(current_theme().colors.text)
-    shade.setAlpha(20)
-    code_blocks, headings, code_spans = [], [], []
-    block = document.begin()
-    while block.isValid():
-        block_format = block.blockFormat()
-        if block_format.nonBreakableLines():
-            code_blocks.append(block.position())
-        if level := block_format.headingLevel():
-            headings.append((block.position(), block.length() - 1, level))
-        fragments = block.begin()
-        while not fragments.atEnd():
-            fragment = fragments.fragment()
-            if fragment.charFormat().fontFixedPitch() and not block_format.nonBreakableLines():
-                code_spans.append((fragment.position(), fragment.length()))
-            fragments += 1
-        block = block.next()
-
-    cursor = QTextCursor(document)
-    for position in code_blocks:
-        cursor.setPosition(position)
-        block_format = cursor.blockFormat()
-        block_format.setNonBreakableLines(False)
-        block_format.setBackground(shade)
-        cursor.setBlockFormat(block_format)
-    for position, length, level in headings:
-        heading = QTextCharFormat()
-        heading.setProperty(QTextFormat.Property.FontSizeAdjustment, 1 if level == 1 else 0)
-        _select(cursor, position, length)
-        cursor.mergeCharFormat(heading)
-    for position, length in code_spans:
-        code = QTextCharFormat()
-        code.setBackground(shade)
-        _select(cursor, position, length)
-        cursor.mergeCharFormat(code)
-
-
-def _select(cursor: QTextCursor, position: int, length: int) -> None:
-    cursor.setPosition(position)
-    cursor.setPosition(position + length, QTextCursor.MoveMode.KeepAnchor)
