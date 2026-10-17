@@ -518,7 +518,8 @@ def _tables(page: pymupdf.Page, blocks: list[dict]) -> list[TableData]:
         log.warning("Table detection failed on page %d", page.number + 1, exc_info=True)
         return []
     spans = [
-        span
+        # find_tables works in displayed coordinates, the text dictionary in unrotated ones
+        dict(span, bbox=tuple(_display(span["bbox"], page))) if page.rotation else span
         for block in blocks
         if block["type"] == 0
         for line in block["lines"]
@@ -566,7 +567,7 @@ def _table(page: pymupdf.Page, table, spans: list[dict]) -> TableData | None:
     rows = [row + [""] * (width - len(row)) for row in rows]
     widths = (widths + [widths[-1]] * width)[:width]
     size = sizes.most_common(1)[0][0] if sizes else 0.0
-    return TableData(rows, _display(rect, page), widths, merges, styles, size)
+    return TableData(rows, rect, widths, merges, styles, size)  # already displayed coordinates
 
 
 def _cell_styles(cells: dict, spans: list[dict]) -> tuple[dict, Counter]:

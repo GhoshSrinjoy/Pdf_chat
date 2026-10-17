@@ -601,7 +601,7 @@ def test_panel_offers_the_engine_and_uses_it_once_installed(qtbot, scanned_host,
     panel.addons_button.click()  # manage it later in the Add-ons dialog
     dialog = next(w for w in QApplication.topLevelWidgets() if isinstance(w, AddonsDialog))
     qtbot.waitExposed(dialog)
-    assert list(dialog.installers) == ["ocr"]
+    assert "ocr" in dialog.installers
     dialog.reject()
 
 

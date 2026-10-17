@@ -482,3 +482,30 @@ def test_docx_survives_a_round_trip_through_python_docx(engine, corpus, tmp_path
     assert Document(io.BytesIO(buffer.getvalue())).paragraphs
     assert document.core_properties.title == "outline-links"
     assert document.core_properties.author == ""
+
+
+def test_tables_on_rotated_pages_are_placed_once(tmp_path):
+    from pdfchat.core.engine.pymupdf_engine import PyMuPDFEngine
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=600)
+    for i in range(4):
+        page.draw_line((50, 100 + i * 30), (350, 100 + i * 30))
+    for x in (50, 200, 350):
+        page.draw_line((x, 100), (x, 190))
+    for r in range(3):
+        page.insert_text((60, 120 + r * 30), f"Alpha{r}")
+        page.insert_text((210, 120 + r * 30), f"Beta{r}")
+    page.set_rotation(90)
+    source = tmp_path / "rotated-table.pdf"
+    doc.save(source)
+    engine = PyMuPDFEngine()
+    info = engine.open(str(source))
+    [table] = engine.run(info.doc_id, "tables.find", {"page": 0})
+    x0, y0, x1, y1 = table.rect
+    assert 400 <= x0 < x1 <= 510 and 40 <= y0 < y1 <= 360, "displayed coordinates"
+    markdown = tmp_path / "out.md"
+    engine.run(info.doc_id, "export.markdown", {"path": str(markdown)})
+    text = markdown.read_text(encoding="utf-8")
+    assert text.count("Alpha1") == 1, "the table's text appears once, as a table"
+    engine.close_all()

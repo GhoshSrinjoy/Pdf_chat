@@ -280,6 +280,9 @@ class ChatPanel(QWidget):
         layout.addLayout(composer)
 
         current_theme().changed.connect(self._apply_theme)
+        from pdfchat.ui.addons import addon_events
+
+        addon_events().changed.connect(self._addon_changed)  # e.g. a local model was downloaded
         self._apply_theme()
         self._update_state()
 
@@ -361,6 +364,19 @@ class ChatPanel(QWidget):
         if self._info is not None and self._info.doc_id == doc_id:
             self._info = None
         self._update_state()
+
+    def _addon_changed(self, _addon_id: str) -> None:
+        if self._providers is not None:  # once providers were first loaded
+            self.refresh_providers()
+
+    def show_local_models(self) -> None:
+        """Open the Add-ons dialog at the built-in local model, then pick up new models."""
+        from pdfchat.ui.addons import AddonsDialog
+
+        dialog = AddonsDialog(self, focus="local-ai")
+        dialog.exec()
+        dialog.deleteLater()
+        self.refresh_providers()
 
     def show_settings(self) -> None:
         """Open AI settings, then pick up changed keys and addresses."""
@@ -661,10 +677,13 @@ class ChatPanel(QWidget):
         setup = QVBoxLayout(self._setup)
         setup.setContentsMargins(0, 2, 0, 0)
         setup.setSpacing(0)
-        for text in ("Use a local model", "Add a Claude API key"):
+        for text, action in (
+            ("Download a local model", "show_local_models"),
+            ("More ways to sign in", "show_settings"),
+        ):
             link = QPushButton(text, objectName="chatLink")
             link.setCursor(Qt.CursorShape.PointingHandCursor)
-            link.clicked.connect(lambda _checked=False: self.show_settings())
+            link.clicked.connect(lambda _checked=False, action=action: getattr(self, action)())
             setup.addWidget(link, alignment=Qt.AlignmentFlag.AlignHCenter)
         layout.addSpacing(2)
         layout.addWidget(self._chatgpt_button, alignment=Qt.AlignmentFlag.AlignHCenter)
@@ -704,7 +723,10 @@ class ChatPanel(QWidget):
                     others = "sign in with ChatGPT, or add" if self._signed_out else "add"
                     text += f" You can also {others} an API key for Claude or OpenAI."
             elif self._models.get(provider.id) == []:
-                text = "No local models are installed yet. Run: ollama pull llama3"
+                text = (
+                    "Ollama has no models yet. Download one in Ollama, or download a built-in "
+                    "local model."
+                )
         stuck = self._no_usable_model()
         self._notice.setText(text)
         self._notice.setVisible(bool(text))

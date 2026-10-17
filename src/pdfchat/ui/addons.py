@@ -1,7 +1,8 @@
 """Add-ons: install, repair and remove optional features (see pdfchat.core.addons).
 
 :class:`AddonsDialog` lists every add-on; :class:`AddonInstaller` handles one, and the Scan & OCR
-panel shows it too when the text recognition engine is missing. Jobs run on a worker thread and
+panel shows it too when the text recognition engine is missing. :class:`LocalAIInstaller` adds
+the local AI's models, each downloaded or deleted on its own. Jobs run on a worker thread and
 report on the GUI thread. A job keeps running when the widget that started it closes, and any
 other installer for the same add-on shows its progress.
 """
@@ -17,13 +18,16 @@ import shiboken6
 from PySide6.QtCore import QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QProgressBar,
     QPushButton,
+    QRadioButton,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
@@ -31,13 +35,16 @@ from PySide6.QtWidgets import (
 )
 
 from pdfchat.core import addons
+from pdfchat.core.ai import llama
 from pdfchat.ui.theme import current_theme
 from pdfchat.ui.widgets import IconLabel
 
 log = logging.getLogger(__name__)
 
-ICONS = {"ocr": "ocr"}
+ICONS = {"ocr": "ocr", "local-ai": "sparkles"}
 """Icon (from pdfchat.ui.icons) for each add-on."""
+GET_LABELS = {"ocr": "Get Engine", "local-ai": "Get Local AI"}
+"""The install button's text in the compact form."""
 ERROR_COLORS = ("#d70015", "#ff6961")
 """Text color for errors: light theme, dark theme."""
 
@@ -47,6 +54,13 @@ QLabel#addonTitle { color: $text; font-weight: 600; }
 QLabel#addonHint { color: $secondary; }
 QLabel#addonError { color: $error; }
 QLabel#addonsHeading { color: $text; font-size: 15pt; font-weight: 600; }
+QLabel#addonSection { color: $secondary; font-weight: 600; padding-top: 4px; }
+QFrame#modelRow { background: transparent; border: none; border-top: 1px solid $separator; }
+QLabel#modelTitle { color: $text; font-weight: 600; }
+QLabel#modelBadge {
+    color: $accent_text; background: $accent; border-radius: 6px; padding: 1px 6px;
+    font-size: 8pt; font-weight: 600;
+}
 QProgressBar { background: $segment_track; border: none; border-radius: 2px; max-height: 4px; }
 QProgressBar::chunk { background: $accent; border-radius: 2px; }
 QScrollArea#addonsScroll, QWidget#addonsContent { background: transparent; border: none; }
@@ -61,7 +75,8 @@ def _apply_style(widget: QWidget) -> None:
 
 class AddonEvents(QObject):
     changed = Signal(str)
-    """An add-on was installed, repaired or removed (its id)."""
+    """An add-on was installed, repaired or removed, or one of its models downloaded or deleted
+    (its id)."""
 
 
 _events: AddonEvents | None = None
@@ -75,13 +90,18 @@ def addon_events() -> AddonEvents:
     return _events
 
 
+Work = Callable[[Callable[[addons.Progress], None], threading.Event], object]
+"""work(progress, cancel) -> result: a job of its own, such as downloading a model."""
+
+
 class AddonJob(QObject):
-    """Installs, repairs or removes an add-on on a worker thread."""
+    """Installs, repairs or removes an add-on on a worker thread, or does other ``work`` for it
+    (such as downloading one of its models)."""
 
     progress = Signal(object)
     """An addons.Progress."""
     finished = Signal(object)
-    """The add-on's manifest, or None after a removal."""
+    """The add-on's manifest (None after a removal), or what ``work`` returned."""
     failed = Signal(str)
     cancelled = Signal()
 
@@ -91,12 +111,17 @@ class AddonJob(QObject):
         action: str,
         preference: str = "auto",
         release: Callable[[], None] | None = None,
+        *,
+        options: dict | None = None,
+        work: Work | None = None,
     ) -> None:
         super().__init__()
         self.addon_id = addon_id
         self.action = action
         self.preference = preference
+        self.options = dict(options or {})
         self._release = release
+        self._work_function = work
         self._cancel = threading.Event()
         self.last_progress: addons.Progress | None = None
         self.progress.connect(self._remember)
@@ -114,13 +139,16 @@ class AddonJob(QObject):
         try:
             if self._release is not None and self.action in ("remove", "repair"):
                 self._release()
-            if self.action == "remove":
+            if self._work_function is not None:
+                result = self._work_function(self.progress.emit, self._cancel)
+            elif self.action == "remove":
                 addons.remove(self.addon_id)
                 result = None
             else:  # a repair installs again from scratch, with the accelerator chosen now
                 result = addons.install(
                     self.addon_id,
                     self.preference,
+                    options=self.options,
                     progress=self.progress.emit,
                     cancel=self._cancel,
                 )
@@ -152,14 +180,22 @@ def running_job(addon_id: str) -> AddonJob | None:
 
 
 def engine_release(engine, addon_id: str) -> Callable[[], None] | None:
-    """A function that asks the engine process to stop using an add-on (before removing it)."""
-    operation = addons.ADDONS[addon_id].release_operation
-    if engine is None or operation is None:
+    """A function that stops what uses an add-on before it's removed or repaired: the engine
+    process's use of it, and the app's own (such as the local AI's server)."""
+    spec = addons.ADDONS[addon_id]
+    steps: list[Callable[[], object]] = []
+    if engine is not None and spec.release_operation is not None:
+        operation = spec.release_operation
+        steps.append(lambda: engine.run(None, operation).result(timeout=30))
+    if spec.release is not None:
+        steps.append(spec.release)
+    if not steps:
         return None
 
     def release() -> None:
-        with contextlib.suppress(Exception):
-            engine.run(None, operation).result(timeout=30)
+        for step in steps:
+            with contextlib.suppress(Exception):
+                step()
 
     return release
 
@@ -174,6 +210,7 @@ class AddonInstaller(QFrame):
 
     changed = Signal(str)
     """The add-on was installed, repaired or removed (its id)."""
+    CANCELLED = "Cancelled. Nothing was installed."
 
     def __init__(
         self,
@@ -221,10 +258,13 @@ class AddonInstaller(QFrame):
         layout.addLayout(choice)
         self._fill_accelerators()
         self.accelerator_combo.currentIndexChanged.connect(lambda _index: self._refresh())
+        self._build_extra(layout)
 
         buttons = QHBoxLayout()
         buttons.setSpacing(6)
-        self.install_button = QPushButton("Get Engine" if compact else "Install")
+        self.install_button = QPushButton(
+            GET_LABELS.get(addon_id, "Install") if compact else "Install"
+        )
         self.install_button.setObjectName("accentButton")
         self.install_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.install_button.clicked.connect(lambda: self.start("install"))
@@ -280,10 +320,8 @@ class AddonInstaller(QFrame):
         if self._job is not None or running_job(self.addon_id) is not None:
             return
         release = self._release if action != "install" else None
-        job = AddonJob(self.addon_id, action, self.preference(), release)
-        self._attach(job)
-        job.start()
-        self._refresh()
+        options = self._options() if action == "install" else {}
+        self._run(AddonJob(self.addon_id, action, self.preference(), release, options=options))
 
     def cancel(self) -> None:
         if self._job is not None:
@@ -298,6 +336,28 @@ class AddonInstaller(QFrame):
         """Whether this computer can run the add-on at all."""
         return not self._unsupported
 
+    # For subclasses
+
+    def _build_extra(self, layout: QVBoxLayout) -> None:
+        """Add widgets between the accelerator choice and the buttons."""
+
+    def _options(self) -> dict:
+        """Options for addons.install."""
+        return {}
+
+    def _download_mb(self, accelerator: addons.Accelerator) -> int:
+        """What installing with ``accelerator`` downloads, in MB."""
+        return accelerator.download_mb
+
+    def _disk_bytes(self, manifest: dict) -> int | None:
+        used = manifest.get("disk_bytes")
+        return used if isinstance(used, int) else None
+
+    def _run(self, job: AddonJob) -> None:
+        self._attach(job)
+        job.start()
+        self._refresh()
+
     # Behavior
 
     def _attach(self, job: AddonJob) -> None:
@@ -310,7 +370,7 @@ class AddonInstaller(QFrame):
         if job.last_progress is not None:
             self._show_progress(job.last_progress)
         else:
-            starting = {"remove": "Removing…", "repair": "Starting…"}.get(job.action, "Starting…")
+            starting = {"remove": "Removing…", "delete": "Deleting…"}.get(job.action, "Starting…")
             self._show_progress(addons.Progress(starting))
 
     def _show_progress(self, progress: addons.Progress) -> None:
@@ -342,10 +402,14 @@ class AddonInstaller(QFrame):
     def _cancelled(self) -> None:
         if not shiboken6.isValid(self):
             return
+        action = self._job.action if self._job is not None else "install"
         self._job = None
         self._refresh()
-        self.error.setText("Cancelled. Nothing was installed.")
+        self.error.setText(self._cancelled_message(action))
         self.error.show()
+
+    def _cancelled_message(self, action: str) -> str:
+        return self.CANCELLED
 
     def _addon_changed(self, addon_id: str) -> None:
         if addon_id == self.addon_id and shiboken6.isValid(self) and self._job is None:
@@ -380,7 +444,7 @@ class AddonInstaller(QFrame):
         manifest = addons.manifest(self.addon_id)
         running = self._job is not None
         chosen = self._chosen()
-        size = addons.size_text(chosen.download_mb) if chosen else ""
+        size = addons.size_text(self._download_mb(chosen)) if chosen else ""
         if self.compact:
             title = f"Get the {self._spec.title.lower()}"
             self.title.setText(f"{title} ({size})" if size else title)
@@ -389,8 +453,8 @@ class AddonInstaller(QFrame):
         if self._unsupported:
             self.status.setText(self._unsupported)
         elif manifest:
-            used = manifest.get("disk_bytes")
-            on_disk = f" · {_megabytes(used)} on disk" if isinstance(used, int) else ""
+            used = self._disk_bytes(manifest)
+            on_disk = f" · {_megabytes(used)} on disk" if used is not None else ""
             self.status.setText(f"Installed — {manifest.get('summary', '')}{on_disk}")
         elif chosen:
             downloads = "" if self.compact else f" Downloads {size}."
@@ -408,7 +472,7 @@ class AddonInstaller(QFrame):
         self.accelerator_combo.setEnabled(not running)
         self.progress.setVisible(running)
         self.progress_row.setVisible(running)
-        self.cancel_button.setEnabled(running and self._job.action != "remove")
+        self.cancel_button.setEnabled(running and self._job.action not in ("remove", "delete"))
         if running:
             self.error.hide()
         else:
@@ -417,6 +481,195 @@ class AddonInstaller(QFrame):
     def _restyle(self) -> None:
         if shiboken6.isValid(self):
             _apply_style(self)
+
+
+class _ModelRow(QFrame):
+    """One model of the local AI's catalog: what it is and needs, and a way to get or delete
+    it (or, before the add-on is installed, to pick it as the one that comes along)."""
+
+    def __init__(
+        self, model: llama.Model, recommended: bool, suitable: bool, parent: QWidget
+    ) -> None:
+        super().__init__(parent, objectName="modelRow")
+        self.model = model
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 8, 0, 2)
+        layout.setSpacing(8)
+        self.choice = QRadioButton()
+        self.choice.setToolTip("Download this model with the local AI")
+        layout.addWidget(self.choice, 0, Qt.AlignmentFlag.AlignTop)
+        texts = QVBoxLayout()
+        texts.setSpacing(2)
+        heading = QHBoxLayout()
+        heading.setSpacing(6)
+        self.title = QLabel(model.title, objectName="modelTitle")
+        self.title.setToolTip(f"{model.publisher}\n{model.page}")
+        heading.addWidget(self.title)
+        self.badge = QLabel("Recommended", objectName="modelBadge")
+        self.badge.setVisible(recommended)
+        heading.addWidget(self.badge)
+        heading.addStretch(1)
+        texts.addLayout(heading)
+        needs = (
+            f"{_megabytes(model.size)} · needs {model.memory_gb} GB of memory, or a graphics "
+            f"card with {model.gpu_gb} GB · {model.license}"
+        )
+        if not suitable:
+            needs += " · may be too big for this computer"
+        self.details = QLabel(needs, objectName="addonHint", wordWrap=True)
+        texts.addWidget(self.details)
+        self.note = QLabel(model.note, objectName="addonHint", wordWrap=True)
+        texts.addWidget(self.note)
+        self.state = QLabel(objectName="addonHint")
+        texts.addWidget(self.state)
+        layout.addLayout(texts, 1)
+        self.button = QPushButton()
+        layout.addWidget(self.button, 0, Qt.AlignmentFlag.AlignTop)
+
+
+class LocalAIInstaller(AddonInstaller):
+    """The local AI add-on: llama.cpp plus models from its catalog, with the recommended one
+    marked. Before installing, the reader picks the model that comes along; afterwards each
+    model is downloaded or deleted on its own."""
+
+    CANCELLED = "Cancelled. The download continues where it stopped next time."
+    rows: dict[str, _ModelRow]
+
+    def __init__(self, addon_id: str = "local-ai", **options) -> None:
+        super().__init__(addon_id, **options)
+
+    # Public API
+
+    def selected_model(self) -> str:
+        """The model that comes along with the installation."""
+        for model_id, row in getattr(self, "rows", {}).items():
+            if row.choice.isChecked():
+                return model_id
+        return llama.recommended_model().id
+
+    def download_model(self, model_id: str) -> None:
+        if self._job is not None or running_job(self.addon_id) is not None:
+            return
+
+        def work(progress, cancel) -> object:
+            return llama.download_model(model_id, progress=progress, cancel=cancel)
+
+        self._run(AddonJob(self.addon_id, "download", options={"model": model_id}, work=work))
+
+    def delete_model(self, model_id: str) -> None:
+        if self._job is not None or running_job(self.addon_id) is not None:
+            return
+        model = llama.find_model(model_id)
+        question = f"Delete {model.title}? It frees {_megabytes(model.size)}, and you can "
+        if not self._confirm("Delete Model", question + "download it again later."):
+            return
+
+        def work(progress, cancel) -> object:
+            llama.delete_model(model_id)
+
+        self._run(AddonJob(self.addon_id, "delete", options={"model": model_id}, work=work))
+
+    def start(self, action: str) -> None:
+        if action == "remove" and (count := len(llama.installed_models())):
+            models = f"{count} downloaded model{'s' * (count != 1)}"
+            size = _megabytes(llama.models_disk_usage())
+            question = f"This deletes llama.cpp and the {models} ({size}). You can download "
+            if not self._confirm("Remove Local AI", question + "them again later."):
+                return
+        super().start(action)
+
+    # Behavior
+
+    def _build_extra(self, layout: QVBoxLayout) -> None:
+        self.models_label = QLabel("Models", objectName="addonSection")
+        layout.addWidget(self.models_label)
+        machine = llama.hardware()
+        recommended = llama.recommended_model(machine)
+        self._choices = QButtonGroup(self)
+        self.rows = {}
+        for model in llama.CATALOG:
+            row = _ModelRow(model, model is recommended, llama.fits(model, machine), self)
+            row.button.clicked.connect(lambda _checked=False, m=model.id: self._row_clicked(m))
+            self._choices.addButton(row.choice)
+            self.rows[model.id] = row
+            layout.addWidget(row)
+        installed = llama.installed_models()  # one left from an unfinished installation
+        self.rows[(installed[0] if installed else recommended).id].choice.setChecked(True)
+        self._choices.buttonToggled.connect(lambda _button, _on: self._refresh())
+
+    def _options(self) -> dict:
+        return {"model": self.selected_model()}
+
+    def _download_mb(self, accelerator: addons.Accelerator) -> int:
+        model = llama.find_model(self.selected_model())
+        if model is None or addons.manifest(self.addon_id) or model in llama.installed_models():
+            return accelerator.download_mb
+        return accelerator.download_mb + round((model.size - llama.partial_bytes(model)) / 1e6)
+
+    def _disk_bytes(self, manifest: dict) -> int | None:
+        engine = super()._disk_bytes(manifest) or 0
+        return engine + llama.models_disk_usage()
+
+    def _cancelled_message(self, action: str) -> str:
+        return "Cancelled." if action in ("repair", "delete") else self.CANCELLED
+
+    def _row_clicked(self, model_id: str) -> None:
+        if llama.model_path(llama.find_model(model_id)).is_file():
+            self.delete_model(model_id)
+        else:
+            self.download_model(model_id)
+
+    def _confirm(self, title: str, text: str) -> bool:
+        answer = QMessageBox.question(
+            self,
+            title,
+            text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _refresh(self) -> None:
+        super()._refresh()
+        if not getattr(self, "rows", None):  # still being built
+            return
+        installed = addons.manifest(self.addon_id) is not None
+        running = self._job is not None
+        downloaded = set(llama.installed_models())
+        for row in self.rows.values():
+            row.setVisible(not self.compact)
+            have = row.model in downloaded
+            partial = llama.partial_bytes(row.model)
+            row.choice.setVisible(not installed)
+            row.choice.setEnabled(not running)
+            row.button.setVisible(installed)
+            row.button.setEnabled(not running)
+            row.button.setText("Delete" if have else "Download")
+            row.button.setObjectName("" if have else "accentButton")
+            row.button.style().unpolish(row.button)
+            row.button.style().polish(row.button)
+            if have:
+                row.state.setText("Downloaded")
+            elif partial:
+                row.state.setText(
+                    f"Partly downloaded ({_megabytes(partial)} of {_megabytes(row.model.size)})"
+                )
+            else:
+                row.state.setText("")
+            row.state.setVisible(bool(row.state.text()))
+        self.models_label.setVisible(not self.compact)
+        if installed and not downloaded and not running:
+            self.note.setText("Download a model below to chat with it.")
+            self.note.show()
+
+
+INSTALLERS: dict[str, type[AddonInstaller]] = {"local-ai": LocalAIInstaller}
+"""The installer widget for add-ons that need more than :class:`AddonInstaller`."""
+
+
+def installer_for(addon_id: str, **options) -> AddonInstaller:
+    """The installer widget that suits ``addon_id``."""
+    return INSTALLERS.get(addon_id, AddonInstaller)(addon_id, **options)
 
 
 def _megabytes(count: int) -> str:
@@ -436,9 +689,9 @@ def _find_engine(widget: QWidget | None):
 class AddonsDialog(QDialog):
     """Lists the add-ons, with what each would download and runs on, and installs, repairs or
     removes them. ``engine`` (found on the parent window when not given) lets removal stop the
-    engine's use of an add-on first."""
+    engine's use of an add-on first; ``focus`` scrolls to one add-on (such as "local-ai")."""
 
-    def __init__(self, parent: QWidget | None = None, *, engine=None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, engine=None, focus: str = "") -> None:
         super().__init__(parent)
         self.setWindowTitle("Add-ons")
         self.setMinimumWidth(500)
@@ -460,14 +713,15 @@ class AddonsDialog(QDialog):
         cards.setSpacing(10)
         self.installers: dict[str, AddonInstaller] = {}
         for addon_id in addons.ADDONS:
-            installer = AddonInstaller(addon_id, release=engine_release(engine, addon_id))
+            installer = installer_for(addon_id, release=engine_release(engine, addon_id))
             self.installers[addon_id] = installer
             cards.addWidget(installer)
         cards.addStretch(1)
-        scroll = QScrollArea(objectName="addonsScroll", widgetResizable=True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setWidget(content)
-        layout.addWidget(scroll, 1)
+        self.scroll = QScrollArea(objectName="addonsScroll", widgetResizable=True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setWidget(content)
+        layout.addWidget(self.scroll, 1)
         footer = QHBoxLayout()
         self.folder_button = QPushButton("Show Folder")
         self.folder_button.setToolTip(str(addons.addons_root()))
@@ -481,7 +735,10 @@ class AddonsDialog(QDialog):
         layout.addLayout(footer)
         current_theme().changed.connect(self._restyle)
         self._restyle()
-        self.resize(560, 420)
+        self.resize(600, 640)
+        if focus in self.installers:
+            self.installers[focus].setFocus()
+            self.scroll.ensureWidgetVisible(self.installers[focus], 0, 0)
 
     def _show_folder(self) -> None:
         folder = addons.addons_root()

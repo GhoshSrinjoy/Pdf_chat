@@ -1,5 +1,8 @@
-"""The AI settings dialog: sign in with ChatGPT, add API keys, connect a local Ollama server."""
+"""The AI settings dialog: sign in with ChatGPT or GitHub (for Copilot's Claude, GPT and other
+models), add API keys, connect a local Ollama server."""
 
+import contextlib
+import importlib
 import logging
 import re
 import threading
@@ -11,8 +14,8 @@ from string import Template
 
 import httpx
 import shiboken6
-from PySide6.QtCore import QEvent, QSettings, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QShowEvent
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QFontDatabase, QGuiApplication, QShowEvent
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -21,16 +24,29 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from pdfchat import APP_NAME
+from pdfchat.core.addons import AddonError, InstallCancelled, Progress, size_text
 from pdfchat.core.ai import AIError
 from pdfchat.core.ai.auth import USAGE_URL, ChatGPTAuth, SignIn, SignInCancelled
+from pdfchat.core.ai.copilot import APPLICATIONS_URL as GITHUB_APPS_URL
+from pdfchat.core.ai.copilot import AUTO as COPILOT_AUTO
+from pdfchat.core.ai.copilot import USAGE_URL as COPILOT_USAGE_URL
+from pdfchat.core.ai.copilot import (
+    CopilotAuth,
+    CopilotProvider,
+    CopilotRuntime,
+    DeviceCode,
+    GitHubAccount,
+)
 from pdfchat.core.ai.ollama import DEFAULT_HOST
 from pdfchat.core.ai.providers import (
     OPENAI_URL,
@@ -74,12 +90,20 @@ QLabel#settingsStatus[state="error"] { color: $bad; }
 QPushButton#linkButton { background: transparent; border: none; color: $accent; padding: 2px 0px; }
 QPushButton#linkButton:hover { text-decoration: underline; }
 QPushButton:disabled { color: $secondary; }
-QPushButton#chatgptButton {
+QPushButton#chatgptButton, QPushButton#githubButton {
     background: $brand; color: $brand_text; border: none; border-radius: 8px;
     padding: 7px 16px; font-weight: 600;
 }
-QPushButton#chatgptButton:hover { background: $brand_hover; }
-QPushButton#chatgptButton:disabled { background: $pressed; color: $secondary; }
+QPushButton#chatgptButton:hover, QPushButton#githubButton:hover { background: $brand_hover; }
+QPushButton#chatgptButton:disabled, QPushButton#githubButton:disabled {
+    background: $pressed; color: $secondary;
+}
+QLabel#deviceCode {
+    color: $text; background: $segment_track; border-radius: 8px; padding: 6px 14px;
+    font-size: 17pt; font-weight: 600;
+}
+QProgressBar { background: $segment_track; border: none; border-radius: 2px; max-height: 4px; }
+QProgressBar::chunk { background: $accent; border-radius: 2px; }
 QPushButton#copiedKeyButton {
     background: $accent; color: $accent_text; border: none; border-radius: 7px;
     padding: 6px 14px; font-weight: 600;
@@ -94,14 +118,33 @@ SCREEN_MARGIN = 80
 """Room the dialog leaves above and below itself when it grows to show every setting."""
 
 
+PROVIDER_SOURCES = (
+    ("pdfchat.core.ai.llama", "local_providers"),
+    ("pdfchat.core.ai.copilot", "copilot_providers"),
+)
+"""Optional modules adding chat providers: each function takes the key store and returns a
+list of providers (empty when its add-on isn't installed or the user isn't signed in)."""
+
+
 def configured_providers(store: KeyStore) -> list[ChatProvider]:
-    """:func:`available_providers` with the Ollama host and OpenAI base URL from settings."""
+    """:func:`available_providers` with the Ollama host and OpenAI base URL from settings, then
+    the providers of optional modules (the built-in local model, GitHub Copilot)."""
     settings = open_settings()
-    return available_providers(
+    providers = available_providers(
         store,
         ollama_host=_text_setting(settings, OLLAMA_HOST_KEY) or None,
         openai_base_url=_text_setting(settings, OPENAI_BASE_URL_KEY) or None,
     )
+    for module_name, function in PROVIDER_SOURCES:
+        try:
+            source = getattr(importlib.import_module(module_name), function)
+        except (ImportError, AttributeError):
+            continue  # not part of this build
+        try:
+            providers.extend(source(store))
+        except Exception:  # a broken extra must not hide the other providers
+            log.exception("Chat providers from %s failed to load", module_name)
+    return providers
 
 
 def run_in_background(function: Callable[[], object], callback: Callable[[Future], None]) -> None:
@@ -118,8 +161,19 @@ def run_in_background(function: Callable[[], object], callback: Callable[[Future
     threading.Thread(target=run, name="pdfchat-ai", daemon=True).start()
 
 
+class _CopilotRelay(QObject):
+    """Brings news of a GitHub Copilot sign-in from its worker thread to the GUI thread; each
+    signal carries the sign-in's cancel event first, which identifies it."""
+
+    progress = Signal(object, object)
+    """Installing the runtime: a :class:`~pdfchat.core.addons.Progress`."""
+    code = Signal(object, object)
+    """The :class:`~pdfchat.core.ai.copilot.DeviceCode` to show."""
+
+
 class AISettingsDialog(QDialog):
-    """Set up chat models: Sign in with ChatGPT, API keys for Claude and OpenAI, and Ollama."""
+    """Set up chat models: Sign in with ChatGPT or GitHub (Copilot), API keys for Claude and
+    OpenAI, and Ollama."""
 
     def __init__(
         self,
@@ -128,11 +182,14 @@ class AISettingsDialog(QDialog):
         *,
         transport: httpx.BaseTransport | None = None,
         chatgpt: ChatGPTAuth | None = None,
+        copilot: CopilotAuth | None = None,
+        copilot_runtime: CopilotRuntime | None = None,
         opener: Callable[[str], bool] | None = None,
         clipboard: Callable[[], str] | None = None,
     ) -> None:
-        """``transport`` stands in for the network and ``chatgpt`` for this computer's ChatGPT
-        sign-in; ``opener`` shows the sign-in page instead of the system browser and
+        """``transport`` stands in for the network, ``chatgpt`` for this computer's ChatGPT
+        sign-in and ``copilot`` and ``copilot_runtime`` for its GitHub sign-in and Copilot
+        runtime; ``opener`` shows sign-in pages instead of the system browser and
         ``clipboard`` returns the clipboard's text. They are for tests."""
         super().__init__(parent, objectName="aiSettings")
         self.setWindowTitle("AI Settings")
@@ -140,9 +197,16 @@ class AISettingsDialog(QDialog):
         self._settings = open_settings()
         self._transport = transport
         self._chatgpt = chatgpt if chatgpt is not None else ChatGPTAuth(store, transport=transport)
+        self._copilot = copilot if copilot is not None else CopilotAuth(store, transport=transport)
+        self._copilot_runtime = copilot_runtime or CopilotRuntime()
         self._opener = opener
         self._clipboard = clipboard or _clipboard_text
         self._sign_in: SignIn | None = None
+        self._copilot_job: threading.Event | None = None
+        """Set to cancel the GitHub sign-in (and runtime download) under way, if any."""
+        self._copilot_code: DeviceCode | None = None
+        self._copilot_installing = False
+        self._copilot_checks = 0
         self._tests = 0
         self._fitted = False
 
@@ -151,7 +215,9 @@ class AISettingsDialog(QDialog):
         groups.setContentsMargins(0, 0, 0, 0)
         groups.setSpacing(4)
         self._build_chatgpt(groups, store)
+        self._build_copilot(groups)
         self._build_claude(groups, store)
+        self._build_local(groups)
         self._build_ollama(groups)
         self.ask_before_upload = QCheckBox("Ask before sending a document to a cloud model")
         self.ask_before_upload.setChecked(
@@ -186,6 +252,7 @@ class AISettingsDialog(QDialog):
         current_theme().changed.connect(self._apply_theme)
         self._apply_theme()
         self._update_chatgpt()
+        self._update_copilot()
 
     def _build_chatgpt(self, layout: QVBoxLayout, store: KeyStore) -> None:
         """Sign in with ChatGPT, with an OpenAI API key and server tucked away below it."""
@@ -258,6 +325,75 @@ class AISettingsDialog(QDialog):
         self.api_key_toggle.setChecked(expanded)
         self._show_api_key_area(expanded)
 
+    def _build_copilot(self, layout: QVBoxLayout) -> None:
+        """Sign in with GitHub to use the Claude, GPT and other models of a Copilot plan."""
+        grid = _group(
+            layout,
+            "GitHub Copilot — Claude, GPT and more",
+            "GitHub Copilot plans include Claude, GPT and other models, so you can use Claude "
+            "without an API key. Copilot Free picks the model for each answer; paid plans let "
+            "you choose. The text you ask about is sent to GitHub.",
+        )
+        self._copilot_box = grid.parentWidget()
+        self.copilot_status = _status()
+        self.copilot_button = _button(
+            "Sign in with GitHub", self.start_copilot_sign_in, name="githubButton"
+        )
+        self.copilot_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copilot_cancel = _button("Cancel", self.cancel_copilot_sign_in)
+        self.copilot_sign_out = _button("Sign Out", self.sign_out_of_copilot)
+        row = QHBoxLayout()
+        row.addWidget(self.copilot_status, 1)
+        for button in (self.copilot_cancel, self.copilot_sign_out, self.copilot_button):
+            row.addWidget(button)
+        grid.addLayout(row, 1, 0, 1, 4)
+
+        self.copilot_progress = QProgressBar(textVisible=False)
+        self.copilot_progress.setRange(0, 1000)
+        self.copilot_progress_detail = QLabel(objectName="settingsNote")
+        self.copilot_progress_detail.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self._copilot_progress_row = QWidget()
+        column = QVBoxLayout(self._copilot_progress_row)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(4)
+        column.addWidget(self.copilot_progress)
+        column.addWidget(self.copilot_progress_detail)
+        grid.addWidget(self._copilot_progress_row, 2, 0, 1, 4)
+
+        self.copilot_code = QLabel(objectName="deviceCode")
+        self.copilot_code.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        self.copilot_code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.copilot_copy = _button("Copy Code", self.copy_copilot_code)
+        self.copilot_open = _button("Open GitHub", self.open_copilot_page, name="linkButton")
+        self._copilot_code_row = _strip(
+            QLabel("Enter this code on GitHub:"),
+            self.copilot_code,
+            self.copilot_copy,
+            self.copilot_open,
+            None,
+        )
+        grid.addWidget(self._copilot_code_row, 3, 0, 1, 4)
+
+        self.copilot_usage = _button(
+            "Manage usage", partial(_open, COPILOT_USAGE_URL), name="linkButton"
+        )
+        self.copilot_usage.setToolTip(COPILOT_USAGE_URL)
+        self.copilot_reinstall = _button(
+            "Reinstall runtime", self.reinstall_copilot_runtime, name="linkButton"
+        )
+        self.copilot_reinstall.setToolTip("Download the GitHub Copilot runtime again")
+        self.copilot_access = _button(
+            "Review access on GitHub", partial(_open, GITHUB_APPS_URL), name="linkButton"
+        )
+        self.copilot_access.setToolTip(GITHUB_APPS_URL)
+        self._copilot_links = _strip(
+            None, self.copilot_access, self.copilot_reinstall, self.copilot_usage
+        )
+        grid.addWidget(self._copilot_links, 4, 0, 1, 4)
+        self.copilot_access.hide()  # offered once signed out
+
     def _build_claude(self, layout: QVBoxLayout, store: KeyStore) -> None:
         self.anthropic_key = _KeyRow(
             store,
@@ -271,7 +407,56 @@ class AISettingsDialog(QDialog):
             "Anthropic requires an API key for apps like this one, so a Claude.ai sign-in "
             "can't be used here. The text you ask about is sent to Anthropic.",
         )
-        self.anthropic_key.place(grid, 1, ANTHROPIC_KEYS_URL)
+        self.claude_via_copilot = _button(
+            "Prefer signing in? Use Claude through GitHub Copilot",
+            self.show_copilot,
+            name="linkButton",
+        )
+        self.claude_via_copilot.setCursor(Qt.CursorShape.PointingHandCursor)
+        grid.addWidget(_strip(self.claude_via_copilot, None), 1, 0, 1, 4)
+        self.anthropic_key.place(grid, 2, ANTHROPIC_KEYS_URL)
+
+    def _build_local(self, layout: QVBoxLayout) -> None:
+        self.local_status = _status()
+        self.local_button = _button("Download a Local Model…", self.show_local_models)
+        grid = _group(
+            layout,
+            "Built-in local model",
+            "Runs on this computer, on your graphics card when it can. Nothing leaves it and "
+            "there is nothing to sign in to.",
+        )
+        row = QHBoxLayout()
+        row.addWidget(self.local_status, 1)
+        row.addWidget(self.local_button)
+        grid.addLayout(row, 1, 0, 1, 4)
+        self._update_local()
+
+    def show_local_models(self) -> None:
+        """The Add-ons dialog, opened at the local AI model."""
+        from pdfchat.ui.addons import AddonsDialog
+
+        dialog = AddonsDialog(self, focus="local-ai")
+        dialog.exec()
+        dialog.deleteLater()
+        self._update_local()
+
+    def _update_local(self) -> None:
+        try:
+            from pdfchat.core import addons
+            from pdfchat.core.ai import llama
+
+            ready = addons.manifest(llama.ADDON) is not None
+            models = llama.installed_models() if ready else []
+        except Exception:  # an unreadable add-on folder just reads as not installed
+            log.warning("Couldn't read the local model add-on", exc_info=True)
+            models = []
+        if models:
+            names = ", ".join(model.title for model in models)
+            self.local_status.setText(f"Installed: {names}.")
+            self.local_button.setText("Manage Local Models…")
+        else:
+            self.local_status.setText("Download a model once (1.3 to 14 GB) and chat offline.")
+            self.local_button.setText("Download a Local Model…")
 
     def _build_ollama(self, layout: QVBoxLayout) -> None:
         self.host = QLineEdit(
@@ -394,6 +579,244 @@ class AISettingsDialog(QDialog):
                 message = "Not signed in."
         _show(self.chatgpt_status, message, state)
 
+    # GitHub Copilot
+
+    def start_copilot_sign_in(self) -> None:
+        """Download the Copilot runtime if it's missing, then sign in with GitHub: the dialog
+        shows a code and the browser opens GitHub's page for entering it. Both run in the
+        background; :meth:`cancel_copilot_sign_in` stops them."""
+        if self._copilot_job is not None:
+            return
+        if self._copilot.account() is None and not (
+            self._copilot.configured() and self._copilot.available()
+        ):
+            self._update_copilot()  # says why signing in can't work, before any download
+            return
+        cancel = threading.Event()
+        relay = _CopilotRelay(self)
+        relay.progress.connect(self._copilot_progress_made)
+        relay.code.connect(self._copilot_code_arrived)
+        auth, runtime, opener = self._copilot, self._copilot_runtime, self._opener
+        installing = not runtime.installed()
+
+        def run() -> GitHubAccount | None:
+            if installing:
+                runtime.install(progress=partial(_relay, relay.progress, cancel), cancel=cancel)
+            if (account := auth.account()) is not None:
+                return account
+            on_code = partial(_relay, relay.code, cancel)
+            return auth.sign_in(on_code=on_code, opener=opener, cancel=cancel).run()
+
+        self._copilot_job, self._copilot_code = cancel, None
+        self._copilot_installing = installing
+        if installing:
+            self._copilot_progress_shown(Progress("Preparing to download GitHub Copilot…", None))
+            self._update_copilot()
+        else:
+            self._update_copilot("Asking GitHub for a sign-in code…")
+        run_in_background(run, partial(self._copilot_signed_in, cancel, relay))
+
+    def cancel_copilot_sign_in(self) -> None:
+        """Stop the GitHub sign-in or runtime download under way."""
+        if self._copilot_job is None:
+            return
+        self._copilot_job.set()
+        self._copilot_job = None
+        self._copilot_installing = False
+        self._update_copilot("Signing in was cancelled.")
+
+    def sign_out_of_copilot(self) -> None:
+        """Forget the GitHub sign-in on this computer."""
+        try:
+            self._copilot.sign_out()
+        except Exception as exc:
+            log.error("Signing out of GitHub failed", exc_info=exc)
+            self._update_copilot(f"Couldn't sign out: {exc}", "error")
+            return
+        self._update_copilot(
+            f"Signed out. To remove {APP_NAME}'s access to your GitHub account completely, "
+            "review it on GitHub."
+        )
+        self.copilot_access.show()
+        self._copilot_links.show()
+
+    def reinstall_copilot_runtime(self) -> None:
+        """Download the Copilot runtime again, e.g. when it stopped working."""
+        if self._copilot_job is not None:
+            return
+        try:
+            self._copilot_runtime.remove()
+        except AddonError as exc:
+            self._update_copilot(str(exc), "error")
+            return
+        self.start_copilot_sign_in()
+
+    def copy_copilot_code(self) -> None:
+        """Put the sign-in code on the clipboard, for pasting on GitHub's page."""
+        if self._copilot_code is not None:
+            _set_clipboard_text(self._copilot_code.user_code)
+            self.copilot_copy.setText("Copied")
+
+    def open_copilot_page(self) -> None:
+        """Open GitHub's page for entering the code, e.g. after the browser was closed."""
+        if self._copilot_code is None:
+            return
+        url = self._copilot_code.verification_uri
+        if self._opener is not None:
+            self._opener(url)
+        else:
+            _open(url)
+
+    def show_copilot(self) -> None:
+        """Bring the GitHub Copilot settings into view (from the Claude settings)."""
+        self._scroll.ensureWidgetVisible(self._copilot_box, 0, 60)
+        for button in (self.copilot_button, self.copilot_cancel, self.copilot_sign_out):
+            if button.isVisibleTo(self) and button.isEnabled():
+                button.setFocus(Qt.FocusReason.OtherFocusReason)
+                break
+
+    def _copilot_progress_made(self, job: threading.Event, progress: Progress) -> None:
+        if job is self._copilot_job:
+            self._copilot_progress_shown(progress)
+
+    def _copilot_progress_shown(self, progress: Progress) -> None:
+        if progress.fraction is None:
+            self.copilot_progress.setRange(0, 0)  # busy, length unknown
+        else:
+            self.copilot_progress.setRange(0, 1000)
+            self.copilot_progress.setValue(round(progress.fraction * 1000))
+        self.copilot_progress_detail.setText(progress.detail)
+        _show(self.copilot_status, progress.message)
+
+    def _copilot_code_arrived(self, job: threading.Event, code: DeviceCode) -> None:
+        if job is not self._copilot_job:
+            return
+        self._copilot_code, self._copilot_installing = code, False
+        self.copilot_code.setText(code.user_code)
+        self.copilot_copy.setText("Copy Code")
+        self.copilot_open.setToolTip(code.verification_uri)
+        self._update_copilot(
+            "Your browser opens GitHub: enter the code there and approve "
+            f"{APP_NAME}, then come back. Waiting for GitHub…"
+        )
+
+    def _copilot_signed_in(self, job: threading.Event, relay: QObject, future: Future) -> None:
+        if not shiboken6.isValid(self):
+            return
+        relay.deleteLater()
+        if job is not self._copilot_job:
+            return  # cancelled
+        self._copilot_job, self._copilot_code = None, None
+        self._copilot_installing = False
+        try:
+            account = future.result()
+        except (SignInCancelled, InstallCancelled):
+            self._update_copilot("Signing in was cancelled.")
+        except (AIError, AddonError) as exc:
+            self._update_copilot(str(exc), "error")
+        except Exception as exc:
+            log.error("Signing in with GitHub failed", exc_info=exc)
+            self._update_copilot(f"Signing in failed: {exc}", "error")
+        else:
+            self._update_copilot()
+            self.raise_()  # back in front of the browser
+            self.activateWindow()
+            if account is not None:
+                self._check_copilot(account)
+
+    def _check_copilot(self, account: GitHubAccount) -> None:
+        """Ask Copilot for the account's models, to say whether its plan works here."""
+        self._copilot_checks += 1
+        _show(self.copilot_status, f"Signed in as {account.label}. Checking your Copilot plan…")
+        provider = CopilotProvider(self._copilot, self._copilot_runtime)
+        run_in_background(
+            provider.list_models,
+            partial(self._copilot_checked, self._copilot_checks, account, provider),
+        )
+
+    def _copilot_checked(
+        self, check: int, account: GitHubAccount, provider: CopilotProvider, future: Future
+    ) -> None:
+        if not shiboken6.isValid(self) or check != self._copilot_checks:
+            return
+        if self._copilot_job is not None or self._copilot.account() is None:
+            return  # signed out or busy again meanwhile
+        try:
+            models = future.result()
+        except AIError as exc:
+            _show(self.copilot_status, f"Signed in as {account.label}, but {exc}", "error")
+            return
+        signed_in = f"Signed in as {account.label}."
+        if models == [COPILOT_AUTO]:
+            text = f"{signed_in} Copilot picks the model for each answer on your plan."
+        else:
+            count = len(models)
+            text = f"{signed_in} {count} model{'s' * (count != 1)} ready"
+            if claude := [model for model in models if model.startswith("claude")]:
+                best = provider.default_model
+                text += f", including {provider.label(best if best in claude else claude[0])}"
+            text += "."
+        _show(self.copilot_status, text, "ok")
+
+    def _update_copilot(self, message: str | None = None, state: str = "") -> None:
+        """Show the GitHub sign-in as it stands: signed out, busy, or signed in."""
+        busy = self._copilot_job is not None
+        account = None if busy else self._copilot.account()
+        installed = self._copilot_runtime.installed()
+        configured = self._copilot.configured()
+        keepable = self._copilot.available()
+        needs_runtime = account is not None and not installed
+        self.copilot_button.setText(
+            "Download Copilot Runtime" if needs_runtime else "Sign in with GitHub"
+        )
+        self.copilot_button.setVisible(not busy and (account is None or not installed))
+        self.copilot_button.setEnabled(keepable and (configured or account is not None))
+        self.copilot_cancel.setVisible(busy)
+        self.copilot_sign_out.setVisible(account is not None)
+        self._copilot_progress_row.setVisible(busy and self._copilot_installing)
+        self._copilot_code_row.setVisible(busy and self._copilot_code is not None)
+        self.copilot_usage.setVisible(account is not None and installed)
+        self.copilot_reinstall.setVisible(account is not None and installed)
+        if busy or account is not None:
+            self.copilot_access.hide()
+        self._copilot_links.setVisible(
+            any(
+                link.isVisibleTo(self._copilot_links)
+                for link in (self.copilot_usage, self.copilot_reinstall, self.copilot_access)
+            )
+        )
+        if message is None and not busy:
+            download = size_text(self._copilot_runtime.download_mb())
+            if account is not None and installed:
+                message = f"Signed in as {account.label}. Chats can use your GitHub Copilot plan."
+                state = "ok"
+            elif account is not None:
+                message = (
+                    f"Signed in as {account.label}. The GitHub Copilot runtime needs to be "
+                    f"downloaded ({download})."
+                )
+            elif not configured:
+                message = (
+                    f"GitHub sign-in isn't set up in this copy of {APP_NAME} yet, so GitHub "
+                    "Copilot can't be used here."
+                )
+            elif not keepable:
+                message = (
+                    f"No system keychain is available, so {APP_NAME} can't keep you signed in."
+                )
+                state = "error"
+            elif installed:
+                message = "Not signed in."
+            else:
+                message = (
+                    "Not signed in. Signing in first downloads the GitHub Copilot runtime "
+                    f"({download})."
+                )
+        if message is not None:
+            _show(self.copilot_status, message, state)
+        if self._fitted:
+            self._fit_height()
+
     def _show_api_key_area(self, shown: bool) -> None:
         self.api_key_area.setVisible(shown)
         arrow = Qt.ArrowType.DownArrow if shown else Qt.ArrowType.RightArrow
@@ -458,6 +881,9 @@ class AISettingsDialog(QDialog):
         if self._sign_in is not None:
             self._sign_in.cancel()
             self._sign_in = None
+        if self._copilot_job is not None:
+            self._copilot_job.set()
+            self._copilot_job = None
         self._save_addresses()
         super().done(result)
 
@@ -720,6 +1146,18 @@ def _open(url: str) -> None:
 def _clipboard_text() -> str:
     clipboard = QGuiApplication.clipboard()
     return clipboard.text() if clipboard is not None else ""
+
+
+def _set_clipboard_text(text: str) -> None:
+    clipboard = QGuiApplication.clipboard()
+    if clipboard is not None:
+        clipboard.setText(text)
+
+
+def _relay(signal: Signal, job: threading.Event, value: object) -> None:
+    """Emit ``signal`` from a worker thread; quietly, once the dialog is gone."""
+    with contextlib.suppress(RuntimeError):
+        signal.emit(job, value)
 
 
 def _text_setting(settings: QSettings, key: str) -> str:

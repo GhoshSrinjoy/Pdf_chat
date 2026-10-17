@@ -1,5 +1,7 @@
 """Add-ons: choosing accelerators, the installer's steps, the OCR helper protocol and the dialog."""
 
+import contextlib
+import dataclasses
 import hashlib
 import http.server
 import io
@@ -677,3 +679,261 @@ def test_unsupported_computers_cant_start_an_install(qtbot, monkeypatch):
     installer.show()
     assert not installer.supported() and not installer.install_button.isEnabled()
     assert "isn't available for FreeBSD" in installer.status.text()
+
+
+# Add-ons made of files
+
+
+TOOL_DATA = b"#!/bin/sh\necho tool\n" * 2000
+MODEL_DATA = bytes(range(256)) * 512
+
+
+def tool_archive() -> bytes:
+    """A release archive whose files sit in one top folder, as llama.cpp's do."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as bundle:
+        bundle.writestr("tool-1.0/tool.exe", TOOL_DATA)
+        bundle.writestr("tool-1.0/lib/helper.dll", b"helper")
+    return buffer.getvalue()
+
+
+class FileNetwork:
+    """Serves files by URL, continuing from what the target already holds, and can stop a
+    download part way (as if the person cancelled)."""
+
+    def __init__(self, files: dict[str, bytes]) -> None:
+        self.files = files
+        self.requests: list[tuple[str, int]] = []
+        self.stop_at: dict[str, int] = {}
+
+    def download(self, url, target, on_bytes, cancel) -> None:
+        data = self.files[url]
+        have = target.stat().st_size if target.exists() else 0
+        self.requests.append((url.rsplit("/", 1)[-1], have))
+        with open(target, "ab") as handle:
+            for start in range(have, len(data), 4096):
+                if start >= self.stop_at.get(url, len(data)):
+                    del self.stop_at[url]
+                    raise addons.InstallCancelled("Cancelled")
+                chunk = data[start : start + 4096]
+                handle.write(chunk)
+                on_bytes(start + len(chunk), len(data))
+
+
+@pytest.fixture
+def tool(monkeypatch):
+    """A made-up add-on: a program from a release archive, plus a model kept as it is."""
+    archive = tool_archive()
+    engine = addons.Download(
+        "https://example.com/tool-1.0.zip",
+        hashlib.sha256(archive).hexdigest(),
+        len(archive),
+        "engine",
+    )
+    model = addons.Download(
+        "https://example.com/model.bin",
+        hashlib.sha256(MODEL_DATA).hexdigest(),
+        len(MODEL_DATA),
+        "models/model.bin",
+        "the model",
+        unpack=False,
+    )
+    tests: list[list[str]] = []
+
+    def smoke_test(folder, candidates, run, cancel) -> dict:
+        tests.append(candidates)
+        assert (folder / "engine" / "tool.exe").read_bytes() == TOOL_DATA
+        assert (folder / "models" / "model.bin").read_bytes() == MODEL_DATA
+        return {"results": [ok(c, 1.0) for c in candidates], "version": "1.0"}
+
+    cpu = addons.Accelerator(
+        "cpu", "CPU only", "on the CPU", "Tool on the CPU", (), 1, "", (engine,)
+    )
+    spec = addons.AddonSpec(
+        id="tool",
+        title="Tool",
+        description="A tool for tests",
+        accelerators=lambda machine: [cpu],
+        smoke_test=smoke_test,
+        program="tool",
+        extras=lambda options, machine: [model] if options.get("model") else [],
+        keep=("models",),
+    )
+    monkeypatch.setitem(addons.ADDONS, "tool", spec)
+    network = FileNetwork({engine.url: archive, model.url: MODEL_DATA})
+    return SimpleNamespace(spec=spec, network=network, tests=tests, engine=engine, model=model)
+
+
+def install_tool(tool, **options) -> dict:
+    return addons.install(
+        "tool", options={"model": True}, download=tool.network.download, machine=WINDOWS, **options
+    )
+
+
+def test_file_addons_unpack_programs_keep_models_and_continue_downloads(data_dir, tool):
+    folder = data_dir / "addons" / "tool"
+    tool.network.stop_at[tool.model.url] = 40_000
+    with pytest.raises(addons.InstallCancelled):
+        install_tool(tool)
+    # The unpacked engine went; the unfinished model download stays for next time.
+    assert sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*")) == [
+        "models",
+        "models/model.bin.part",
+    ]
+    assert addons.manifest("tool") is None
+
+    events: list[addons.Progress] = []
+    manifest = install_tool(tool, progress=events.append)
+    assert tool.network.requests == [
+        ("tool-1.0.zip", 0),
+        ("model.bin", 0),
+        ("tool-1.0.zip", 0),
+        ("model.bin", 40_960),
+    ]
+    assert manifest["program"] == "engine/tool.exe" and manifest["files"] == ["tool-1.0.zip"]
+    assert manifest["version"] == "1.0" and manifest["accelerator"] == "cpu"
+    assert "packages" not in manifest and "uv_version" not in manifest
+    assert (folder / "engine" / "lib" / "helper.dll").read_bytes() == b"helper"
+    assert not (folder / addons.PARTIAL).exists()
+    models = (folder / "models" / "model.bin").stat().st_size
+    own = (folder / addons.MANIFEST).stat().st_size
+    assert manifest["disk_bytes"] == addons.disk_usage("tool") - models - own
+    assert manifest["disk_bytes"] == addons.disk_usage("tool", ("models",)) - own
+    messages = list(dict.fromkeys(event.message for event in events))
+    assert messages == [
+        "Downloading the engine…",
+        "Checking the engine…",
+        "Unpacking the engine…",
+        "Downloading the model…",
+        "Checking the model…",
+        "Testing the engine…",
+        "Installed",
+    ]
+    fractions = [event.fraction for event in events if event.fraction is not None]
+    assert fractions == sorted(fractions) and fractions[-1] == 1.0
+    assert addons.manifest("tool") == manifest
+
+    # Repairing keeps the model; the add-on stops counting as installed without its program.
+    addons.repair("tool", download=tool.network.download, machine=WINDOWS)
+    assert tool.network.requests[-1] == ("tool-1.0.zip", 0)
+    assert (folder / "models" / "model.bin").is_file()
+    (folder / "engine" / "tool.exe").unlink()
+    assert addons.manifest("tool") is None
+    addons.remove("tool")
+    assert not folder.exists()
+
+
+def test_a_damaged_file_is_refused_and_a_failed_install_keeps_only_the_models(data_dir, tool):
+    folder = data_dir / "addons" / "tool"
+    tool.network.files[tool.model.url] = b"tampered" + MODEL_DATA[8:]
+    with pytest.raises(addons.AddonError, match="the model was damaged"):
+        install_tool(tool)
+    assert not folder.exists()  # nothing kept: the damaged download is deleted too
+    tool.network.files[tool.model.url] = MODEL_DATA
+
+    def broken(folder, candidates, run, cancel) -> dict:
+        return {"results": [failed(c, "it crashed") for c in candidates]}
+
+    addons.ADDONS["tool"] = dataclasses.replace(tool.spec, smoke_test=broken)
+    with pytest.raises(addons.AddonError, match="it crashed"):
+        install_tool(tool)
+    assert [p.name for p in folder.iterdir()] == ["models"]
+    assert (folder / "models" / "model.bin").read_bytes() == MODEL_DATA
+
+
+def test_archives_unpack_without_their_top_folder_and_stay_inside(tmp_path):
+    tar_path = tmp_path / "release.tar.gz"
+    with tarfile.open(tar_path, "w:gz") as bundle:
+        for name, data in (("llama-b1/llama-server", b"server"), ("llama-b1/libggml.so.0", b"lib")):
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(data), 0o755
+            bundle.addfile(info, io.BytesIO(data))
+        link = tarfile.TarInfo("llama-b1/libggml.so")
+        link.type, link.linkname = tarfile.SYMTYPE, "libggml.so.0"
+        bundle.addfile(link)
+    with contextlib.suppress(OSError):  # Windows may refuse to make the link
+        addons.unpack(tar_path, tmp_path / "tar")
+    assert (tmp_path / "tar" / "llama-server").read_bytes() == b"server"
+    assert (tmp_path / "tar" / "libggml.so.0").read_bytes() == b"lib"
+    assert not (tmp_path / "tar" / "llama-b1").exists()
+    flat = tmp_path / "flat.zip"
+    with zipfile.ZipFile(flat, "w") as bundle:
+        bundle.writestr("llama-server.exe", b"server")
+        bundle.writestr("ggml.dll", b"ggml")
+    addons.unpack(flat, tmp_path / "zip")
+    assert sorted(p.name for p in (tmp_path / "zip").iterdir()) == ["ggml.dll", "llama-server.exe"]
+    evil = tmp_path / "evil.zip"
+    with zipfile.ZipFile(evil, "w") as bundle:
+        bundle.writestr("ok.txt", b"fine")
+        bundle.writestr("../outside.txt", b"escaped")
+    with pytest.raises(addons.AddonError, match="outside"):
+        addons.unpack(evil, tmp_path / "evil")
+    assert not (tmp_path / "outside.txt").exists()
+
+
+@pytest.fixture
+def ranged_server(monkeypatch):
+    """Serves 256 KB, honoring Range requests unless ``ignore_range`` is set."""
+    data = bytes(range(256)) * 1024
+    state = {"ignore_range": False, "ranges": []}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            wanted = self.headers.get("Range")
+            state["ranges"].append(wanted)
+            start = 0
+            if wanted and not state["ignore_range"]:
+                start = int(wanted.removeprefix("bytes=").rstrip("-"))
+                if start >= len(data):
+                    self.send_response(416)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
+            else:
+                self.send_response(200)
+            self.send_header("Content-Length", str(len(data) - start))
+            self.end_headers()
+            self.wfile.write(data[start:])
+
+        def log_message(self, *args) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(addons, "_system_proxies", dict)
+    yield f"http://127.0.0.1:{server.server_port}/model.gguf", data, state
+    server.shutdown()
+
+
+def test_downloads_continue_where_they_stopped(ranged_server, tmp_path):
+    url, data, state = ranged_server
+    target = tmp_path / "model.gguf.part"
+    target.write_bytes(data[:100_000])
+    seen: list[tuple[int, int | None]] = []
+    addons.continue_download(url, target, lambda done, total: seen.append((done, total)))
+    assert target.read_bytes() == data and state["ranges"] == ["bytes=100000-"]
+    assert seen[0][0] > 100_000 and seen[-1] == (len(data), len(data))
+    target.write_bytes(data + b"stale")  # longer than the file: the server can't continue it
+    addons.continue_download(url, target, lambda done, total: None)
+    assert target.read_bytes() == data and state["ranges"][-2:] == ["bytes=262149-", None]
+    state["ignore_range"] = True  # a server that can't continue sends everything again
+    target.write_bytes(data[:5_000])
+    addons.continue_download(url, target, lambda done, total: None)
+    assert target.read_bytes() == data
+    target.write_bytes(b"an older file")  # without resume, a download replaces what's there
+    addons.download_file(url, target, lambda done, total: None)
+    assert target.read_bytes() == data and state["ranges"][-1] is None
+
+
+def test_windows_driver_versions_and_memory_probes():
+    assert addons.windows_nvidia_driver("32.0.16.1088") == 610
+    assert addons.windows_nvidia_driver("32.0.15.6094") == 560
+    assert addons.windows_nvidia_driver("31.0.15.5222") == 552
+    assert addons.windows_nvidia_driver("27.21.14.5671") == 456
+    assert addons.windows_nvidia_driver("not a version") is None
+    machine = addons.this_machine()
+    assert machine.memory_mb > 512  # every computer running the tests can tell its memory
+    if machine.system == "Windows" and any("nvidia" in gpu.lower() for gpu in machine.gpus):
+        assert machine.nvidia_driver and machine.gpu_memory_mb > 0

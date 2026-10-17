@@ -587,12 +587,13 @@ def test_without_a_usable_model_chatgpt_sign_in_is_offered(qtbot, engine, docume
     notice = panel.findChild(QLabel, "chatNotice").text()
     assert "Is it running?" in notice and "sign in with ChatGPT" in notice
     others = [link for link in panel.findChildren(QPushButton, "chatLink") if link.isVisible()]
-    assert [link.text() for link in others] == ["Use a local model", "Add a Claude API key"]
+    assert [link.text() for link in others] == ["Download a local model", "More ways to sign in"]
     opened = []
-    monkeypatch.setattr(panel, "show_settings", lambda: opened.append(True))
+    monkeypatch.setattr(panel, "show_local_models", lambda: opened.append("local"))
+    monkeypatch.setattr(panel, "show_settings", lambda: opened.append("settings"))
     for link in others:
         qtbot.mouseClick(link, Qt.MouseButton.LeftButton)
-    assert opened == [True, True]
+    assert opened == ["local", "settings"]
 
     qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
     assert calls == ["open", "sign in", "wait", "close"]

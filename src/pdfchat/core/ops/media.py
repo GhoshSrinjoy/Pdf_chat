@@ -37,11 +37,12 @@ def extract_image(ctx: OpContext, xref: int) -> tuple[bytes, str]:
 def find_tables(ctx: OpContext, page: int, clip: Rect | None = None) -> list[Table]:
     """Tables detected on a page, or only inside ``clip``; cells become text ("" when empty)."""
     p = ctx.page(page)
-    options = {"clip": ctx.to_pdf(p, clip)} if clip else {}
+    # Unlike the rest of PyMuPDF, find_tables takes and returns displayed coordinates.
+    options = {"clip": pymupdf.Rect(clip)} if clip else {}
     return [
         Table(
             page,
-            ctx.to_display(p, table.bbox),
+            tuple(table.bbox),
             tuple(
                 tuple("" if cell is None else str(cell) for cell in row) for row in table.extract()
             ),

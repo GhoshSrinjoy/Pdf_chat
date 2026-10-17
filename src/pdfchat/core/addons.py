@@ -1,17 +1,24 @@
 """Add-ons: optional features that the standard download leaves out, installed on demand.
 
-An add-on is a set of Python packages installed into an environment of its own under the user's
-data folder (``data_dir()/addons/<id>``), never into the app's install folder. The frozen app has
-no pip or venv, so a pinned release of uv (Astral's Python package manager) is downloaded and its
-SHA-256 checked; uv then fetches a Python build of its own and the pinned packages. Code runs in
-that environment in a separate process: for text recognition that is
-:mod:`pdfchat.core.ocr_helper`, which works the same from source and from the frozen app.
+Each add-on lives in a folder of its own under the user's data folder
+(``data_dir()/addons/<id>``), never in the app's install folder, and is made of either or both:
+
+- Python packages, installed into an environment of its own. The frozen app has no pip or venv,
+  so a pinned release of uv (Astral's Python package manager) is downloaded and its SHA-256
+  checked; uv then fetches a Python build of its own and the pinned packages. Code runs in that
+  environment in a separate process: for text recognition that is :mod:`pdfchat.core.ocr_helper`,
+  which works the same from source and from the frozen app.
+- Files (:class:`Download`): prebuilt release archives, unpacked into the folder, and files kept
+  as they are, such as AI models. Each is checked against a pinned SHA-256, and an interrupted
+  download continues where it stopped the next time.
 
 The "ocr" add-on is RapidOCR on ONNX Runtime. ONNX Runtime comes in builds for different
 accelerators (DirectML on Windows, Core ML on Apple silicon, CUDA for NVIDIA cards on Linux, or
 the CPU); :func:`accelerators` lists what this computer can use, best first, and a smoke test
-after installing confirms which one really works, falling back to the CPU. The outcome is kept in
-the add-on's ``addon.json``. Nothing here uses Qt; the UI runs these functions on a worker thread.
+after installing confirms which one really works, falling back to the CPU. The "local-ai" add-on
+is llama.cpp's official build for the graphics hardware plus a chat model (see
+:mod:`pdfchat.core.ai.llama`), tested the same way. The outcome is kept in the add-on's
+``addon.json``. Nothing here uses Qt; the UI runs these functions on a worker thread.
 """
 
 import contextlib
@@ -65,6 +72,9 @@ PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
 EXCLUDE_NEWER = "2026-10-15T00:00:00Z"
 """Packages are resolved as PyPI stood on this date, so every install gets the same versions."""
 MANIFEST = "addon.json"
+PARTIAL = ".partial"
+"""Sub-folder for release archives being downloaded, kept when an installation stops so that the
+next one continues the download."""
 SPACE_FACTOR = 3
 """Free space needed, as a multiple of the download: the download, unpacked files and the cache."""
 VIRTUAL_ADAPTERS = (
@@ -114,18 +124,47 @@ class Machine:
     arch: str
     """"x86_64" or "arm64"."""
     gpus: tuple[str, ...] = ()
-    """Graphics adapters (Windows)."""
+    """Graphics adapters (Windows), or NVIDIA graphics cards (Linux)."""
     nvidia_driver: int | None = None
-    """Major version of the NVIDIA driver (Linux)."""
+    """Major version of the NVIDIA driver."""
     musl: bool = False
+    memory_mb: int = 0
+    """Installed memory (RAM); 0 when unknown."""
+    gpu_memory_mb: int = 0
+    """Memory of the largest graphics card that has its own; 0 when unknown or none (integrated
+    graphics and Apple silicon share the computer's memory)."""
+    vulkan: bool = False
+    """A Vulkan driver for a real graphics processor is installed (Windows: every usable adapter
+    has one)."""
+
+
+@dataclass(frozen=True)
+class Download:
+    """A file an add-on downloads: a release archive to unpack, or a file kept as it is (a model).
+    Its SHA-256 is checked, and an interrupted download continues where it stopped."""
+
+    url: str
+    sha256: str
+    size: int
+    """Bytes."""
+    path: str
+    """Where it goes, relative to the add-on folder: the folder an archive is unpacked into
+    (leaving out the one folder holding everything in it), or the file itself."""
+    title: str = "the engine"
+    """What it is, for progress messages: "Downloading {title}…"."""
+    unpack: bool = True
+
+    @property
+    def name(self) -> str:
+        return self.url.rsplit("/", 1)[-1]
 
 
 @dataclass(frozen=True)
 class Accelerator:
-    """One way to run an add-on: the hardware it uses and the packages that needs."""
+    """One way to run an add-on: the hardware it uses and the packages and files that needs."""
 
     id: str
-    """"directml", "coreml", "cuda" or "cpu"."""
+    """"directml", "coreml", "cuda", "metal", "vulkan" or "cpu"."""
     title: str
     where: str
     """Where the work happens, for sentences: "on your graphics card (DirectML)"."""
@@ -133,8 +172,10 @@ class Accelerator:
     """What the add-on does there, for status lines: "RapidOCR on the CPU"."""
     packages: tuple[str, ...]
     download_mb: int
-    """The download, the installer (uv) and a Python build included, in MB."""
+    """The download in MB: packages with the installer (uv) and a Python build, or files."""
     note: str = ""
+    files: tuple[Download, ...] = ()
+    """Release archives unpacked into the add-on folder: programs that need no Python."""
 
 
 @dataclass(frozen=True)
@@ -145,9 +186,22 @@ class AddonSpec:
     accelerators: Callable[[Machine], list[Accelerator]]
     """Usable accelerators for a machine, best first; the CPU last."""
     smoke_test: Callable[[Path, list[str], "Runner", threading.Event | None], dict]
-    """Run the installed add-on with each accelerator id; returns {"results": [...], ...}."""
+    """Run the installed add-on with each accelerator id; returns {"results": [...], ...}. The
+    other keys go into the manifest."""
     release_operation: str | None = None
     """An engine operation that stops processes using the add-on, run before removing it."""
+    program: str = ""
+    """For add-ons made of files: the program (without ".exe") that must be among them. Its path
+    goes into the manifest, which counts as installed only while it is there."""
+    extras: Callable[[dict, Machine], list[Download]] | None = None
+    """Files to fetch along with the accelerator's, for the options given to :func:`install`
+    (the local AI's model)."""
+    keep: tuple[str, ...] = ()
+    """Sub-folders kept when the add-on is installed again or an installation fails (downloaded
+    models); removing the add-on deletes them too."""
+    release: Callable[[], None] | None = None
+    """Stops this app's own use of the add-on (the local AI's server), run before removing or
+    repairing it."""
 
 
 Downloader = Callable[[str, Path, Callable[[int, int | None], None], threading.Event | None], None]
@@ -167,10 +221,29 @@ def this_machine() -> Machine:
     arch = {"amd64": "x86_64", "x86_64": "x86_64", "aarch64": "arm64"}.get(machine, machine)
     if system == "Darwin" and arch == "x86_64" and _apple_silicon():
         arch = "arm64"  # the app runs translated by Rosetta; the add-on can run natively
-    gpus = tuple(_windows_gpus()) if system == "Windows" else ()
-    driver = _nvidia_driver() if system == "Linux" else None
+    gpus: tuple[str, ...] = ()
+    driver, gpu_memory, vulkan = None, 0, False
+    if system == "Windows":
+        adapters = _windows_adapters()
+        gpus = tuple(usable_adapters([name for name, _memory, _version in adapters]))
+        sizes = [memory for name, memory, _version in adapters if name in gpus]
+        gpu_memory = max(sizes, default=0) // 2**20
+        driver = next(
+            (
+                windows_nvidia_driver(version)
+                for name, _memory, version in adapters
+                if name in gpus and "nvidia" in name.lower()
+            ),
+            None,
+        )
+        vulkan = bool(gpus)
+    elif system == "Linux":
+        driver = _nvidia_driver()
+        gpus = tuple(_linux_nvidia_names())
+        gpu_memory = _linux_gpu_memory(driver is not None)
+        vulkan = _linux_vulkan()
     musl = system == "Linux" and platform.libc_ver()[0] != "glibc" and _has_musl()
-    return Machine(system, arch, gpus, driver, musl)
+    return Machine(system, arch, gpus, driver, musl, _installed_memory(), gpu_memory, vulkan)
 
 
 def _apple_silicon() -> bool:
@@ -182,13 +255,14 @@ def _apple_silicon() -> bool:
     return False
 
 
-def _windows_gpus() -> list[str]:
-    """Names of the display adapters with a driver, from the registry."""
+def _windows_adapters() -> list[tuple[str, int, str]]:
+    """(name, bytes of graphics memory, driver version) of each display adapter with a driver,
+    from the registry."""
     try:
         import winreg
     except ImportError:
         return []
-    names = []
+    found = []
     key = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
     with contextlib.suppress(OSError), winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as root:
         for index in range(64):
@@ -197,13 +271,102 @@ def _windows_gpus() -> list[str]:
             except OSError:
                 break
             with contextlib.suppress(OSError), winreg.OpenKey(root, name) as adapter:
-                names.append(str(winreg.QueryValueEx(adapter, "DriverDesc")[0]))
-    return usable_adapters(names)
+                title = str(winreg.QueryValueEx(adapter, "DriverDesc")[0])
+                values = {}
+                for value in ("HardwareInformation.qwMemorySize", "DriverVersion"):
+                    with contextlib.suppress(OSError):
+                        values[value] = winreg.QueryValueEx(adapter, value)[0]
+                memory = values.get("HardwareInformation.qwMemorySize")
+                version = values.get("DriverVersion")
+                found.append(
+                    (
+                        title,
+                        memory if isinstance(memory, int) else 0,
+                        version if isinstance(version, str) else "",
+                    )
+                )
+    return found
 
 
 def usable_adapters(names: Sequence[str]) -> list[str]:
     """The display adapters that can run DirectML work: no virtual or basic ones."""
     return [n for n in names if not any(word in n.lower() for word in VIRTUAL_ADAPTERS)]
+
+
+def windows_nvidia_driver(version: str) -> int | None:
+    """The NVIDIA driver's major version in Windows' version of it: "32.0.15.6094" is 560.94."""
+    parts = version.strip().split(".")
+    if len(parts) != 4 or not all(part.isdigit() for part in parts):
+        return None
+    return int((parts[2] + parts[3].zfill(4))[-5:-2])
+
+
+def _installed_memory() -> int:
+    """The computer's memory (RAM) in MB, or 0 when it can't be told."""
+    if sys.platform == "win32":
+        import ctypes
+
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [
+                ("length", ctypes.c_ulong),
+                ("load", ctypes.c_ulong),
+                ("total", ctypes.c_ulonglong),
+                ("available", ctypes.c_ulonglong),
+                ("total_page_file", ctypes.c_ulonglong),
+                ("available_page_file", ctypes.c_ulonglong),
+                ("total_virtual", ctypes.c_ulonglong),
+                ("available_virtual", ctypes.c_ulonglong),
+                ("available_extended_virtual", ctypes.c_ulonglong),
+            ]
+
+        status = MemoryStatus(length=ctypes.sizeof(MemoryStatus))
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return status.total // 2**20
+        return 0
+    with contextlib.suppress(ValueError, OSError, AttributeError):
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // 2**20
+    return 0
+
+
+def _linux_nvidia_names() -> list[str]:
+    """Models of the NVIDIA graphics cards the driver knows, from /proc."""
+    names = []
+    for information in sorted(Path("/proc/driver/nvidia/gpus").glob("*/information")):
+        with contextlib.suppress(OSError):
+            for line in information.read_text(errors="replace").splitlines():
+                if line.startswith("Model:"):
+                    names.append(line.removeprefix("Model:").strip())
+    return names
+
+
+def _linux_gpu_memory(nvidia: bool) -> int:
+    """MB of memory on the largest graphics card with its own: AMD's from sysfs, NVIDIA's from
+    nvidia-smi."""
+    sizes = [0]
+    for path in Path("/sys/class/drm").glob("card*/device/mem_info_vram_total"):
+        with contextlib.suppress(OSError, ValueError):
+            sizes.append(int(path.read_text().strip()) // 2**20)
+    if nvidia and shutil.which("nvidia-smi"):
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            query = ["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"]
+            output = subprocess.run(query, capture_output=True, text=True, timeout=10).stdout
+            sizes.extend(int(line) for line in output.split() if line.strip().isdigit())
+    return max(sizes)
+
+
+def _linux_vulkan() -> bool:
+    """Whether Vulkan's loader and a driver for a real graphics processor are installed (not
+    a software one such as lavapipe)."""
+    import ctypes.util
+
+    if not ctypes.util.find_library("vulkan"):
+        return False
+    folders = ("/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d", "/usr/local/share/vulkan/icd.d")
+    for folder in folders:
+        for driver in Path(folder).glob("*.json"):
+            if not any(word in driver.name for word in ("lvp", "swiftshader")):
+                return True
+    return False
 
 
 def _nvidia_driver() -> int | None:
@@ -298,12 +461,27 @@ def _ocr_smoke_test(
     lines: list[str] = []
     command = [str(env_python(folder)), str(write_helper(folder)), "self-test", *candidates]
     code = run(command, env=helper_environment(), cwd=folder, on_line=lines.append, cancel=cancel)
+    found = {"languages": [], "onnxruntime": ""}
     for line in reversed(lines):
         if line.startswith("@@result "):
-            return json.loads(line.removeprefix("@@result "))
+            return {**found, **json.loads(line.removeprefix("@@result "))}
     tail = " ".join(lines[-3:])[-300:]
     error = f"The test stopped (exit code {code}): {tail}" if tail else f"exit code {code}"
-    return {"results": [{"accelerator": c, "ok": False, "error": error} for c in candidates]}
+    failures = [{"accelerator": c, "ok": False, "error": error} for c in candidates]
+    return {**found, "results": failures}
+
+
+def _local_ai(name: str) -> Callable:
+    """A function of the local AI add-on. It lives with its chat provider in
+    :mod:`pdfchat.core.ai.llama`, imported when first used."""
+
+    def call(*args, **kwargs):
+        from pdfchat.core.ai import llama
+
+        return getattr(llama, name)(*args, **kwargs)
+
+    call.__name__ = call.__qualname__ = name
+    return call
 
 
 ADDONS = {
@@ -317,7 +495,22 @@ ADDONS = {
         accelerators=ocr_accelerators,
         smoke_test=_ocr_smoke_test,
         release_operation="ocr.release",
-    )
+    ),
+    "local-ai": AddonSpec(
+        id="local-ai",
+        title="Local AI model",
+        description=(
+            "Chat about your PDFs with an AI model that runs on this computer, so your "
+            "documents and questions never leave it. Uses llama.cpp, on your graphics card "
+            "when it can."
+        ),
+        accelerators=_local_ai("accelerators"),
+        smoke_test=_local_ai("smoke_test"),
+        program="llama-server",
+        extras=_local_ai("install_files"),
+        keep=("models",),
+        release=_local_ai("stop_server"),
+    ),
 }
 
 
@@ -363,15 +556,23 @@ def manifest(addon_id: str) -> dict | None:
         data = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict) or not env_python(folder).is_file():
+    if not isinstance(data, dict):
         return None
-    return data
+    program = data.get("program")
+    if isinstance(program, str) and program:
+        present = (folder / program).is_file()
+    else:
+        present = env_python(folder).is_file()
+    return data if present else None
 
 
-def disk_usage(addon_id: str) -> int:
-    """Bytes the add-on takes on disk."""
+def disk_usage(addon_id: str, leave_out: Sequence[str] = ()) -> int:
+    """Bytes the add-on takes on disk, without the sub-folders named in ``leave_out``."""
     total = 0
-    for root, _dirs, files in os.walk(addon_dir(addon_id)):
+    top = addon_dir(addon_id)
+    for root, dirs, files in os.walk(top):
+        if Path(root) == top:
+            dirs[:] = [name for name in dirs if name not in leave_out]
         for name in files:
             with contextlib.suppress(OSError):
                 total += os.lstat(os.path.join(root, name)).st_size
@@ -385,6 +586,7 @@ def install(
     addon_id: str,
     preference: str = "auto",
     *,
+    options: dict | None = None,
     progress: Callable[[Progress], None] | None = None,
     cancel: threading.Event | None = None,
     download: Downloader | None = None,
@@ -393,35 +595,47 @@ def install(
 ) -> dict:
     """Install (or reinstall) an add-on and return its manifest.
 
-    ``preference`` is "auto" or an accelerator id from :func:`accelerators`. ``progress`` may
-    be called from this thread or from the one reading uv's output; setting ``cancel`` stops the
-    job soon after (InstallCancelled). Anything half-installed is removed when the job fails or
-    is cancelled.
+    ``preference`` is "auto" or an accelerator id from :func:`accelerators`; ``options`` go to
+    the add-on's :attr:`AddonSpec.extras` (the local AI takes ``{"model": id}``). ``progress``
+    may be called from this thread or from the one reading uv's output; setting ``cancel`` stops
+    the job soon after (InstallCancelled). Anything half-installed is removed when the job fails
+    or is cancelled, except the folders the add-on keeps and unfinished downloads, which the
+    next attempt continues.
     """
     spec = _spec(addon_id)
     machine = machine or this_machine()
     accelerator = resolve(addon_id, preference, machine)
+    fetcher = download or continue_download
     download = download or download_file
     run = run or run_process
     report = _Reporter(progress, accelerator.download_mb)
     folder = addon_dir(addon_id)
+    extras = spec.extras(dict(options or {}), machine) if spec.extras else []
+    files = [*accelerator.files, *(item for item in extras if not (folder / item.path).is_file())]
     root = addons_root()
     root.mkdir(parents=True, exist_ok=True)
-    _check_space(root, accelerator.download_mb)
+    check_space(root, _space_needed(accelerator, files))
+    keep = (*spec.keep, PARTIAL)
     if folder.exists():
-        _remove_folder(folder)
-    folder.mkdir(parents=True)
+        _clear_folder(folder, keep)
+    folder.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     try:
-        uv = ensure_uv(machine, download, report, cancel)
-        environment = uv_environment(folder)
-        report.stage("Downloading Python…", 0.08)
-        _uv(run, venv_command(uv, folder), environment, folder, report, cancel)
-        report.stage("Downloading the engine…", 0.2)
-        command = install_command(uv, folder, accelerator.packages)
-        _uv(run, command, environment, folder, report, cancel)
+        if accelerator.packages:
+            uv = ensure_uv(machine, download, report, cancel)
+            environment = uv_environment(folder)
+            report.stage("Downloading Python…", 0.08)
+            _uv(run, venv_command(uv, folder), environment, folder, report, cancel)
+            report.stage("Downloading the engine…", 0.2)
+            command = install_command(uv, folder, accelerator.packages)
+            _uv(run, command, environment, folder, report, cancel)
+        testing = 0.88 if accelerator.packages else 0.9
+        if files:  # after packages, if any; otherwise downloads are most of the job
+            start = testing if accelerator.packages else 0.0
+            _fetch_files(files, folder, fetcher, report, cancel, (start, testing))
+        program = _find_program(folder, spec.program, machine) if spec.program else ""
         candidates = [accelerator.id] if accelerator.id == "cpu" else [accelerator.id, "cpu"]
-        report.stage(_testing_message(accelerator), 0.88)
+        report.stage(_testing_message(accelerator), testing)
         test = spec.smoke_test(folder, candidates, run, cancel)
         results = test.get("results") or []
         if len(candidates) > 1 and not any(result.get("ok") for result in results):
@@ -436,27 +650,33 @@ def install(
             "format": 1,
             "installed": datetime.now(UTC).isoformat(timespec="seconds"),
             "app_version": __version__,
-            "uv_version": UV_VERSION,
-            "python": PYTHON,
-            "requested": preference,
-            "accelerator": chosen,
-            "summary": summary,
-            "note": note,
-            "packages": list(accelerator.packages),
-            "download_mb": accelerator.download_mb,
-            "test": test.get("results") or [],
-            "languages": test.get("languages") or [],
-            "onnxruntime": test.get("onnxruntime", ""),
-            "seconds": round(time.monotonic() - started, 1),
-            "disk_bytes": disk_usage(addon_id),  # walking 10,000 files is too slow for a UI
         }
+        if accelerator.packages:
+            data.update(uv_version=UV_VERSION, python=PYTHON)
+        data.update(requested=preference, accelerator=chosen, summary=summary, note=note)
+        if accelerator.packages:
+            data["packages"] = list(accelerator.packages)
+        if accelerator.files:
+            data["files"] = [item.name for item in accelerator.files]
+        if program:
+            data["program"] = program
+        data["download_mb"] = accelerator.download_mb
+        data.update({key: value for key, value in test.items() if key != "results"})
+        data.update(
+            test=test.get("results") or [],
+            seconds=round(time.monotonic() - started, 1),
+            # Walking 10,000 files is too slow for a UI, so the size is kept; kept folders such
+            # as models change later and are measured where they're shown.
+            disk_bytes=disk_usage(addon_id, spec.keep),
+        )
         _write_json(folder / MANIFEST, data)
         shutil.rmtree(root / ".cache", ignore_errors=True)
+        shutil.rmtree(folder / PARTIAL, ignore_errors=True)
         report.stage("Installed", 1.0)
         return data
     except BaseException:
         with contextlib.suppress(OSError):
-            _remove_tree(folder)
+            _clear_folder(folder, keep, failed=True)
         raise
 
 
@@ -467,8 +687,9 @@ def repair(addon_id: str, **options) -> dict:
 
 
 def remove(addon_id: str) -> None:
-    """Delete an add-on's folder; uv and its cache go too when no add-on is left. Processes
-    using the add-on must be stopped first (see AddonSpec.release_operation)."""
+    """Delete an add-on's folder, models and all; uv and its cache go too when no add-on is
+    left. Processes using the add-on must be stopped first (see AddonSpec.release_operation and
+    AddonSpec.release)."""
     folder = addon_dir(addon_id)
     if folder.exists():
         _remove_folder(folder)
@@ -599,6 +820,170 @@ def write_helper(folder: Path) -> Path:
     return path
 
 
+def fetch(
+    item: Download,
+    target: Path,
+    download: Downloader,
+    on_bytes: Callable[[int, int | None], None],
+    cancel: threading.Event | None = None,
+    checking: Callable[[], None] | None = None,
+) -> None:
+    """Download ``item`` to ``target`` and check its SHA-256.
+
+    The bytes go to ``target`` + ".part" first, which a later call continues after an
+    interruption or cancellation (InstallCancelled); a damaged download is deleted.
+    ``checking`` is called before the checksum is computed, which takes a while for big files.
+    """
+    partial = target.with_name(target.name + ".part")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    have = partial.stat().st_size if partial.is_file() else 0
+    if have > item.size:
+        partial.unlink()
+        have = 0
+    if have < item.size:
+        try:
+            download(item.url, partial, on_bytes, cancel)
+        except InstallCancelled:
+            raise
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            raise AddonError(f"Couldn't download {item.title} (HTTP {code}).") from None
+        except httpx.HTTPError as exc:
+            raise AddonError(_offline_message(exc)) from None
+        except OSError as exc:
+            raise _os_error(exc) from None
+    else:
+        on_bytes(have, item.size)
+    if checking is not None:
+        checking()
+    if _sha256(partial) != item.sha256:
+        partial.unlink(missing_ok=True)
+        raise AddonError(
+            f"The download of {item.title} was damaged on the way (its checksum doesn't match). "
+            "Please try again."
+        )
+    os.replace(partial, target)
+
+
+def unpack(archive: Path, into: Path) -> None:
+    """Unpack a .zip or .tar.gz release archive into ``into``, leaving out the one folder that
+    holds everything in it (as in "llama-b11669/llama-server"). Nothing may land outside."""
+    into.mkdir(parents=True, exist_ok=True)
+    if archive.name.endswith(".zip"):
+        base = into.resolve()
+        with zipfile.ZipFile(archive) as bundle:
+            members = [info for info in bundle.infolist() if not info.is_dir()]
+            prefix = _common_folder([info.filename for info in members])
+            for info in members:
+                target = (into / info.filename.removeprefix(prefix)).resolve()
+                if target == base or not target.is_relative_to(base):
+                    raise AddonError(f"{archive.name} holds a file outside its folder")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with bundle.open(info) as source, open(target, "wb") as sink:
+                    shutil.copyfileobj(source, sink, 1 << 20)
+                if (info.external_attr >> 16) & 0o111:
+                    target.chmod(0o755)
+        return
+    with tarfile.open(archive) as bundle:
+        members = bundle.getmembers()
+        prefix = _common_folder([member.name for member in members if not member.isdir()])
+        chosen = []
+        for member in members:
+            name = member.name.removeprefix(prefix)
+            if not name or name == prefix.rstrip("/"):
+                continue
+            changes = {"name": name}
+            if member.islnk():
+                changes["linkname"] = member.linkname.removeprefix(prefix)
+            chosen.append(member.replace(**changes, deep=False))
+        bundle.extractall(into, members=chosen, filter="data")
+
+
+def _common_folder(names: Sequence[str]) -> str:
+    """The top folder holding every name, as "top/", or "" when there is none."""
+    tops = {name.split("/", 1)[0] for name in names}
+    if len(tops) == 1 and all("/" in name for name in names):
+        return f"{tops.pop()}/"
+    return ""
+
+
+def _fetch_files(
+    items: Sequence[Download],
+    folder: Path,
+    download: Downloader,
+    report: "_Reporter",
+    cancel: threading.Event | None,
+    span: tuple[float, float],
+) -> None:
+    """Download each file (the progress bar moving across ``span`` by bytes), unpacking
+    archives into their folders and keeping the others where they belong."""
+    total = sum(item.size for item in items) or 1
+    done = 0
+    for item in items:
+        position = span[0] + (span[1] - span[0]) * (done / total)
+        done += item.size
+        end = span[0] + (span[1] - span[0]) * (done / total)
+        report.stage(f"Downloading {item.title}…", position)
+        report.span(position, end)
+        target = folder / PARTIAL / item.name if item.unpack else folder / item.path
+
+        def checking(item: Download = item, end: float = end) -> None:
+            report.stage(f"Checking {item.title}…", end)
+
+        fetch(item, target, download, report.bytes, cancel, checking)
+        if item.unpack:
+            report.stage(f"Unpacking {item.title}…", end)
+            try:
+                unpack(target, folder / item.path)
+            except OSError as exc:
+                raise _os_error(exc) from None
+            except (zipfile.BadZipFile, tarfile.TarError, ValueError) as exc:
+                raise AddonError(f"Couldn't unpack {item.title}: {exc}") from None
+            target.unlink(missing_ok=True)
+
+
+def _find_program(folder: Path, name: str, machine: Machine) -> str:
+    """The path of an add-on's program among its unpacked files, relative to its folder."""
+    executable = f"{name}.exe" if machine.system == "Windows" else name
+    for path in sorted(folder.rglob(executable)):
+        relative = path.relative_to(folder)
+        if relative.parts[0] != PARTIAL and path.is_file():
+            return relative.as_posix()
+    raise AddonError(f"The download doesn't contain {executable}.")
+
+
+def _space_needed(accelerator: Accelerator, files: Sequence[Download]) -> int:
+    """Bytes of free space an installation needs: room for packages, uv's cache and unpacked
+    archives, and the files kept as they are."""
+    needed = accelerator.download_mb * 1_000_000 * SPACE_FACTOR if accelerator.packages else 0
+    return needed + sum(item.size * (SPACE_FACTOR if item.unpack else 1) for item in files)
+
+
+def _clear_folder(folder: Path, keep: Sequence[str], *, failed: bool = False) -> None:
+    """Delete an add-on folder except the sub-folders in ``keep``; after a failed installation
+    empty kept folders go too, and the folder itself when nothing is left."""
+    if not folder.exists():
+        return
+    try:
+        for child in folder.iterdir():
+            if child.name in keep and child.is_dir():
+                if failed and not any(child.iterdir()):
+                    child.rmdir()
+            elif child.is_dir() and not child.is_symlink():
+                _remove_tree(child)
+            else:
+                _remove_file(child)
+        if failed and not any(folder.iterdir()):
+            folder.rmdir()
+    except OSError as exc:
+        if failed:
+            raise
+        raise AddonError(
+            "Some of the add-on's files are in use. Close the documents being recognized, or "
+            f"restart PDF Chat, and try again. ({exc.strerror or exc})"
+        ) from None
+
+
 def _choose(results: list[dict], requested: Accelerator, preference: str) -> tuple[str, str]:
     """The accelerator to use after the smoke test, and a note when it isn't the one asked for."""
     by_id = {result.get("accelerator"): result for result in results}
@@ -673,15 +1058,22 @@ class _Reporter:
         self._finished = 0.0
         self._message = ""
         self._fraction = 0.0
+        self._span = (0.0, 0.07)
 
     def stage(self, message: str, fraction: float) -> None:
         self._message, self._fraction = message, fraction
         self._emit(Progress(message, fraction))
 
+    def span(self, start: float, end: float) -> None:
+        """The share of the job the next download fills (at first uv's: 0 to 7%)."""
+        self._span = (start, end)
+
     def bytes(self, done: int, total: int | None) -> None:
-        share = done / total if total else 0.0
+        start, end = self._span
+        share = min(done / total, 1.0) if total else 0.0
         detail = _megabytes(done) + (f" of {_megabytes(total)}" if total else "")
-        self._emit(Progress(self._message, 0.07 * share, detail))
+        fraction = end if share == 1 else start + (end - start) * share
+        self._emit(Progress(self._message, fraction, detail))
 
     def uv_line(self, line: str) -> None:
         text = line.strip()
@@ -705,8 +1097,7 @@ def _megabytes(count: int) -> str:
     return f"{count / 1_000_000:.1f} MB"
 
 
-def _check_space(folder: Path, download_mb: int) -> None:
-    needed = download_mb * 1_000_000 * SPACE_FACTOR
+def check_space(folder: Path, needed: int) -> None:
     free = shutil.disk_usage(folder).free
     if free < needed:
         raise AddonError(
@@ -759,11 +1150,16 @@ def download_file(
     target: Path,
     on_bytes: Callable[[int, int | None], None],
     cancel: threading.Event | None = None,
+    *,
+    resume: bool = False,
 ) -> None:
-    """Stream ``url`` into ``target``, honoring the system's proxy settings and certificates."""
+    """Stream ``url`` into ``target``, honoring the system's proxy settings and certificates.
+    With ``resume``, when ``target`` already holds the start of the file only the rest is
+    downloaded, if the server allows (otherwise the whole file again)."""
     proxy = None if urllib.request.proxy_bypass(httpx.URL(url).host) else (
         _system_proxies().get("https")
     )  # fmt: skip
+    have = target.stat().st_size if resume and target.is_file() else 0
     client = httpx.Client(
         follow_redirects=True,
         timeout=httpx.Timeout(30.0),
@@ -771,17 +1167,48 @@ def download_file(
         proxy=proxy,
         headers={"User-Agent": f"PDF-Chat/{__version__}"},
     )
-    with client, client.stream("GET", url) as response:
-        response.raise_for_status()
-        total = int(response.headers.get("content-length") or 0) or None
-        done = 0
-        with open(target, "wb") as handle:
-            for chunk in response.iter_bytes(1 << 16):
-                if cancel is not None and cancel.is_set():
-                    raise InstallCancelled("Cancelled")
-                handle.write(chunk)
-                done += len(chunk)
-                on_bytes(done, total)
+    with client:
+        if have:
+            with client.stream("GET", url, headers={"Range": f"bytes={have}-"}) as response:
+                if response.status_code != 416:  # else the part is no start of this file
+                    _save(response, target, have, on_bytes, cancel)
+                    return
+        with client.stream("GET", url) as response:
+            _save(response, target, 0, on_bytes, cancel)
+
+
+def continue_download(
+    url: str,
+    target: Path,
+    on_bytes: Callable[[int, int | None], None],
+    cancel: threading.Event | None = None,
+) -> None:
+    """:func:`download_file` continuing what ``target`` holds: for big files kept between
+    attempts (see :func:`fetch`)."""
+    download_file(url, target, on_bytes, cancel, resume=True)
+
+
+def _save(
+    response: httpx.Response,
+    target: Path,
+    have: int,
+    on_bytes: Callable[[int, int | None], None],
+    cancel: threading.Event | None,
+) -> None:
+    """Write a download to ``target``: after its first ``have`` bytes when the server sent
+    only the rest (206), else over it."""
+    response.raise_for_status()
+    length = int(response.headers.get("content-length") or 0)
+    resumed = bool(have) and response.status_code == 206
+    done = have if resumed else 0
+    total = (done + length) or None
+    with open(target, "ab" if resumed else "wb") as handle:
+        for chunk in response.iter_bytes(1 << 16):
+            if cancel is not None and cancel.is_set():
+                raise InstallCancelled("Cancelled")
+            handle.write(chunk)
+            done += len(chunk)
+            on_bytes(done, total)
 
 
 def run_process(
@@ -833,6 +1260,11 @@ def run_process(
                 raise InstallCancelled("Cancelled") from None
     reader.join(5)
     return code
+
+
+def clean_environment() -> dict[str, str]:
+    """This process's environment without the variables that would steer another Python."""
+    return _clean_environment()
 
 
 def _clean_environment() -> dict[str, str]:
@@ -901,6 +1333,15 @@ def _remove_tree(folder: Path) -> None:
         function(path)
 
     shutil.rmtree(folder, onexc=retry)
+
+
+def _remove_file(path: Path) -> None:
+    """Delete a file or link, including a read-only one."""
+    try:
+        path.unlink()
+    except PermissionError:
+        os.chmod(path, 0o700)
+        path.unlink()
 
 
 def _spec(addon_id: str) -> AddonSpec:
