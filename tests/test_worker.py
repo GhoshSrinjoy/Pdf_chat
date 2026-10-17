@@ -101,3 +101,19 @@ def test_shutdown_is_idempotent_and_rejects_new_work(sample_pdf):
     client.shutdown()
     with pytest.raises(EngineError, match="shut down"):
         client.render(1, 0, 1.0).result(TIMEOUT)
+
+
+def test_operations_undo_and_save_through_the_worker(client, sample_pdf, tmp_path):
+    path = tmp_path / "work.pdf"
+    path.write_bytes(sample_pdf.read_bytes())
+    info = client.open(path).result(TIMEOUT)
+    words = client.run(info.doc_id, "text.words", page=0).result(TIMEOUT)
+    added = client.run(
+        info.doc_id, "annots.add", page=0, kind="underline", rects=[words[0].rect]
+    ).result(TIMEOUT)
+    assert added.state.can_undo
+    assert client.undo(info.doc_id).result(TIMEOUT).state.can_redo
+    assert client.redo(info.doc_id).result(TIMEOUT).state.can_undo
+    saved = client.save(info.doc_id).result(TIMEOUT)
+    assert not saved.state.dirty
+    assert len(client.pages(info.doc_id).result(TIMEOUT)) == 3

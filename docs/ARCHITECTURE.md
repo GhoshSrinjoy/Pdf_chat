@@ -4,8 +4,11 @@ PDF Chat is growing from a command-line "ask my PDFs" script into a standalone P
 editor with AI chat, for Windows, macOS and Linux. This document records the decisions made so
 far, how the code is organized, and the phase plan.
 
-**Current state (2026-10-17): Phase 0 done.** The app opens and shows PDFs; the engine process,
-theme, packaging, test corpus and CI are in place.
+**Current state (2026-10-17):** the viewer, AI chat with local models and API keys, editing
+with undo, page management, annotations, forms, signatures, extraction and conversion are in
+place, plus protection, redaction, OCR and certificate signing. Browser sign-in, the optional GPU
+pack and signed installers are next. `docs/FEATURES.md` compares the feature set with the
+leading PDF apps.
 
 ## Decisions
 
@@ -24,23 +27,46 @@ theme, packaging, test corpus and CI are in place.
 ```text
 src/pdfchat/
   core/                  no Qt allowed: usable from the CLI, tests and worker processes
-    engine/              DocumentEngine protocol, types, errors, PyMuPDFEngine
+    engine/              types, errors, PyMuPDFEngine (open, render, undo/redo, save)
+    ops/                 document operations, one module per area, discovered automatically:
+                         text, annotations, forms, form_design, pages, organize, media,
+                         links, content, attachments, compare, export, create, security,
+                         redact, compress, decorate, properties, ocr, certify, recovery
     worker/              EngineClient (futures, crash restart), server loop, shared-memory slots
-    retrieval.py         keyword search over a folder of PDFs (replaced in Phase 2)
-    ai/                  Ollama client and prompts (grows into the provider layer in Phase 2)
+    ai/                  chat providers (Ollama, Claude, OpenAI), API keys in the OS keychain,
+                         document context building
+    retrieval.py         keyword search over a folder of PDFs (CLI)
     paths.py, log.py     per-user folders (overridable by PDFCHAT_*_DIR), logging
   ui/                    PySide6; talks to the engine only through EngineClient
-    application.py       QApplication subclass, macOS "Open With"
-    theme.py, icons.py   palette, style sheet, light/dark switching, themed SVG icons
-    main_window.py       toolbar, tabs, sidebar and inspector panels, empty state
-    document_view.py     page view (Phase 0 stand-in for the tiled viewer)
-    single_instance.py   hands files to an already running window
-    widgets.py, futures.py, settings.py
+    main_window.py       toolbar, tabs, tool pane, right rail; implements ToolHost
+    document_area.py     one tab: page view(s), floating tools, page/zoom bar, split view
+    page_view.py         the viewer: layouts, tiles, selection, markup and drawing tools,
+                         form filling, history, page colors, picking for other tools
+    tools/               tool plugins (ToolSpec + ToolPanel), discovered automatically
+    panels/              right rail: thumbnails, bookmarks, search, comments, attachments
+    chat_panel.py        AI chat with page citations; ai_settings.py for models and keys
+    tools_hub.py, right_rail.py, quick_tools.py, printing.py, preferences.py,
+    recovery.py, signature_dialog.py, theme.py, icons.py, widgets.py, futures.py
   app.py, cli.py         entry points: pdfchat (GUI), pdfchat-cli
   selftest.py            offscreen end-to-end check used by CI and installers
-tools/make_corpus.py     generates 28 synthetic test PDFs (forms, encryption, damage, tables…)
+tools/                   test corpus, icon and README screenshot generators
 packaging/               PyInstaller spec and frozen entry points
 ```
+
+**Add-ons.** Optional parts too large for the standard download install from inside the app
+(`core/addons.py`, `ui/addons.py`). The text recognition add-on downloads a pinned `uv`
+(checked against pinned SHA-256 hashes), creates its own Python environment under
+`data_dir()/addons`, installs RapidOCR with the ONNX Runtime build that suits the machine
+(DirectML on Windows, Core ML on Apple silicon, CUDA on Linux with an NVIDIA driver, otherwise
+CPU), and runs a smoke test that keeps the CPU when the device fails or is slower. OCR then runs
+in a helper process (`core/ocr_helper.py`) that the engine talks to over pipes.
+
+**Plugins.** A document operation is a function decorated with `@operation("area.verb")` in
+`core/ops`; it receives the open document and keyword arguments, and declares how it is undone
+(a snapshot of the document, or its own undo function). A tool is a `ToolSpec` in `ui/tools`
+with a panel class; panels reach the window only through the `ToolHost` protocol (current
+document and page, `apply_edit`, picking an area or point on the page, overlays, messages).
+Adding a feature means adding one ops module and one tools module; nothing else changes.
 
 ```text
 ┌─ UI process · PySide6 / Qt Widgets ────────────────────────────────────┐
@@ -61,8 +87,7 @@ packaging/               PyInstaller spec and frozen entry points
 SQLite in the user profile: recents, sessions, chats, FTS5 + vectors
 ```
 
-The diagram shows the target; Phase 0 implements the UI shell, the document engine and the
-local Ollama path.
+The diagram shows the target; the ML worker and browser sign-in are not built yet.
 
 ### Engine process protocol
 
@@ -146,32 +171,43 @@ Each phase ends with automated checks ("done when").
   shared-memory renders and crash restart, app shell and theme, single instance, test corpus,
   PyInstaller build, CI on three OSes. *Done when:* builds launch everywhere and the self-test
   renders a page offscreen.
-- [ ] **Phase 1: Viewer.** Tiled continuous scrolling, zoom modes, HiDPI, thumbnails, bookmarks,
+- [x] **Phase 1: Viewer.** Tiled continuous scrolling, zoom modes, HiDPI, thumbnails, bookmarks,
   links, find, text selection and copy, split view, session restore, printing. *Done when:*
   golden-image tests pass; page 1 of a 1,000-page file appears in under 0.5 s; a corrupt PDF only
   restarts the worker.
-- [ ] **Phase 2: AI chat (local + API keys).** Provider interface; Ollama, Claude and OpenAI
+- [x] **Phase 2: AI chat (local + API keys).** Provider interface; Ollama, Claude and OpenAI
   adapters; whole-document or retrieval context; streaming chat panel with clickable citations.
   *Done when:* contract tests pass on recorded responses and a 30-question eval meets its target.
 - [ ] **Phase 3: Browser sign-in.** Auth service (loopback PKCE, device flow), encrypted vault,
   Sign in with ChatGPT, Copilot SDK. *Done when:* fake-OAuth-server tests cover failures and
   manual sign-in works with several default browsers on each OS.
-- [ ] **Phase 4: Editing core + page management.** Undo stack, save/incremental save, autosave,
+- [x] **Phase 4: Editing core + page management.** Undo stack, save/incremental save, autosave,
   rotate, delete, reorder, merge, split, bookmark editing.
-- [ ] **Phase 5: Annotations.** Highlight, underline, strikethrough, sticky notes, ink.
+- [x] **Phase 5: Annotations.** Highlight, underline, strikethrough, sticky notes, ink.
   *Done when:* saved annotations render correctly in PDFium (pypdfium2) in CI and in Acrobat and
   Preview manually.
-- [ ] **Phase 6: Forms and signatures.** AcroForm filling; drawn, typed and image signatures;
+- [x] **Phase 6: Forms and signatures.** AcroForm filling; drawn, typed and image signatures;
   pyHanko digital signing and validation.
-- [ ] **Phase 7: Extraction (CPU).** Text export, image extraction in original format, snapshot
+- [x] **Phase 7: Extraction (CPU).** Text export, image extraction in original format, snapshot
   tool, table detection and export.
 - [ ] **Phase 8: Smart extraction pack (GPU).** Hardware profile, on-demand pack, Docling tables,
-  OCR with an invisible text layer.
+  OCR with an invisible text layer. *Status:* OCR is done as the text recognition add-on, on the
+  GPU or the CPU; smart tables remain.
 - [ ] **Phase 9: Ship.** Signed installers, file associations, auto-update, accessibility,
   fuzzing. Optional: an MCP server exposing the open PDF to the user's own AI apps.
 
 ## Known gaps
 
+- One engine process serves each window, so a long job (exporting a large file, OCR, comparing)
+  makes page rendering wait until it finishes. A second worker for background jobs is planned.
+- Night mode inverts each color channel, so colored text and drawings change hue; pictures keep
+  their own colors.
+- Editing existing text redacts and re-inserts it, matching font and size as closely as the
+  base-14 fonts allow; MuPDF has no layout engine for reflowing paragraphs.
+- No XFA forms, PDF/A output or Office-to-PDF conversion: each needs a large external engine.
+- Undoing an edit that used a whole-document snapshot (deleting pages or comments, redaction,
+  editing text) turns the next save into a full rewrite, which invalidates existing digital
+  signatures. Saves are otherwise incremental and keep signatures valid.
 - CI has not run yet; it starts with the first push. The macOS, Linux and installer packaging steps
   have only been exercised there, not on a developer machine.
 - Builds aren't code-signed: Windows SmartScreen and macOS Gatekeeper ask users to confirm the

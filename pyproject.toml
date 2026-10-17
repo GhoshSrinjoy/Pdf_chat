@@ -12,6 +12,11 @@ dependencies = [
     "pymupdf>=1.28,<1.29",
     "platformdirs>=4.3",
     "httpx>=0.28",
+    "keyring>=25",
+    "openpyxl>=3.1",
+    "python-docx>=1.1",
+    "python-pptx>=1.0",
+    "pyhanko>=0.37",
 ]
 
 [project.urls]
@@ -22,6 +27,12 @@ pdfchat-cli = "pdfchat.cli:main"
 
 [project.gui-scripts]
 pdfchat = "pdfchat.app:main"
+
+[project.optional-dependencies]
+ocr = [
+    "onnxruntime>=1.20",
+    "rapidocr>=3.10",
+]
 
 [dependency-groups]
 dev = [

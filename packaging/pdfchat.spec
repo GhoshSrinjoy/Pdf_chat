@@ -4,11 +4,18 @@
 import sys
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_submodules
+
 from pdfchat import __version__
 
 HERE = Path(SPECPATH)
 SRC = HERE.parent / "src"
-EXCLUDES = ["tkinter"]
+# The optional OCR engine (the "ocr" extra: RapidOCR, ONNX Runtime, OpenCV, NumPy) would add
+# about 180 MB, so the standard download leaves it out; Scan & OCR then uses Tesseract if the
+# user has it installed, and explains how to get it otherwise.
+EXCLUDES = ["tkinter", "rapidocr", "onnxruntime", "cv2", "numpy", "shapely"]
+# Operations and tools are discovered at run time, so name them for the analysis.
+PLUGINS = collect_submodules("pdfchat.core.ops") + collect_submodules("pdfchat.ui.tools")
 # The .ico serves Windows; on macOS PyInstaller converts the PNG to .icns (needs Pillow).
 ICON = str(HERE / "icons" / ("pdfchat.ico" if sys.platform == "win32" else "pdfchat.png"))
 
@@ -23,8 +30,18 @@ def unwanted(dest):
     return sys.platform == "win32" and Path(dest).parent == Path(".") and name.startswith("icu")
 
 
+# The OCR add-on runs this module in its own environment, so it ships as a readable file too.
+DATAS = [(str(SRC / "pdfchat" / "core" / "ocr_helper.py"), "pdfchat/core")]
+
+
 def analysis(script):
-    result = Analysis([str(HERE / script)], pathex=[str(SRC)], excludes=EXCLUDES)
+    result = Analysis(
+        [str(HERE / script)],
+        pathex=[str(SRC)],
+        excludes=EXCLUDES,
+        hiddenimports=PLUGINS,
+        datas=DATAS,
+    )
     result.binaries = [entry for entry in result.binaries if not unwanted(entry[0])]
     return result
 

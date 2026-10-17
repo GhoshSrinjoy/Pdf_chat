@@ -16,9 +16,11 @@ from pdfchat.core.engine import (
     EngineCrashed,
     EngineError,
     OutlineItem,
+    PageInfo,
     Rect,
     RenderedImage,
 )
+from pdfchat.core.engine.types import EditResult, EditState
 
 from .server import serve
 from .shm import ShmImage, SlotPool
@@ -96,10 +98,24 @@ class EngineClient:
         return self._submit("close", doc_id=doc_id)
 
     def render(
-        self, doc_id: int, index: int, scale: float, clip: Rect | None = None
+        self,
+        doc_id: int,
+        index: int,
+        scale: float,
+        clip: Rect | None = None,
+        *,
+        annots: bool = True,
+        colors: str = "normal",
     ) -> "Future[RenderedImage]":
         return self._submit(
-            "render", use_slot=True, doc_id=doc_id, index=index, scale=scale, clip=clip
+            "render",
+            use_slot=True,
+            doc_id=doc_id,
+            index=index,
+            scale=scale,
+            clip=clip,
+            annots=annots,
+            colors=colors,
         )
 
     def page_text(self, doc_id: int, index: int) -> "Future[str]":
@@ -107,6 +123,39 @@ class EngineClient:
 
     def outline(self, doc_id: int) -> "Future[list[OutlineItem]]":
         return self._submit("outline", doc_id=doc_id)
+
+    def pages(self, doc_id: int) -> "Future[tuple[PageInfo, ...]]":
+        return self._submit("pages", doc_id=doc_id)
+
+    def run(self, doc_id: int | None, name: str, **kwargs: object) -> Future:
+        """Run an operation from pdfchat.core.ops (e.g. "annots.add", "text.search").
+
+        Operations that change the document resolve to an EditResult; others to their value.
+        """
+        return self._submit("run", doc_id=doc_id, name=name, kwargs=kwargs)
+
+    def undo(self, doc_id: int) -> "Future[EditResult]":
+        return self._submit("undo", doc_id=doc_id)
+
+    def redo(self, doc_id: int) -> "Future[EditResult]":
+        return self._submit("redo", doc_id=doc_id)
+
+    def edit_state(self, doc_id: int) -> "Future[EditState]":
+        return self._submit("edit_state", doc_id=doc_id)
+
+    def save(self, doc_id: int, path: str | Path | None = None) -> "Future[EditResult]":
+        """Save in place, or to ``path``; the result's value is the saved file's path."""
+        future = self._submit("save", doc_id=doc_id, path=None if path is None else str(path))
+
+        def remember(done: Future) -> None:
+            if not done.cancelled() and done.exception() is None:
+                with self._docs_lock:
+                    if doc_id in self._documents:
+                        password = self._documents[doc_id][1]
+                        self._documents[doc_id] = (str(done.result().value), password)
+
+        future.add_done_callback(remember)
+        return future
 
     def shutdown(self, timeout: float = 5.0) -> None:
         """Stop the engine process and release shared memory. Idempotent."""
@@ -208,6 +257,7 @@ class EngineClient:
                 ok, payload = self._take_image(payload)
             self._release(slot)
             _resolve(future, ok, payload)
+            future = entry = payload = None  # let the GUI thread hold the last references
 
         with session.lock:
             session.alive = False

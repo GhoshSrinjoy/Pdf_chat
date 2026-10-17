@@ -40,7 +40,11 @@ def run_self_test(pdf: Path | None = None, report: Path | None = None, *, gui: b
         "frozen": bool(getattr(sys, "frozen", False)),
         "checks": [],
     }
-    checks: list[tuple[str, Check]] = [("engine", _check_engine), ("worker", _check_worker)]
+    checks: list[tuple[str, Check]] = [
+        ("engine", _check_engine),
+        ("worker", _check_worker),
+        ("operations", _check_operations),
+    ]
     if gui:
         checks.append(("gui", lambda path, workdir: _check_gui(path, workdir, report)))
 
@@ -82,6 +86,49 @@ def _check_engine(path: Path, _workdir: Path) -> dict:
     return {"pages": info.page_count, "open_ms": open_ms, "render_ms": render_ms}
 
 
+def _check_operations(path: Path, workdir: Path) -> dict:
+    """What features load only when used: every operation module, the Word and PowerPoint
+    templates behind exports, and the signing libraries."""
+    from pdfchat.core import ops
+    from pdfchat.core.engine.pymupdf_engine import PyMuPDFEngine
+
+    ops.load_all()
+    expected = {"annots.add", "export.docx", "export.pptx", "certify.sign", "ocr.status"}
+    if missing := sorted(expected - set(ops.OPERATIONS)):
+        raise RuntimeError(f"operations failed to load: {', '.join(missing)}")
+    saved = os.environ.get("PDFCHAT_DATA_DIR")
+    os.environ["PDFCHAT_DATA_DIR"] = str(workdir / "data")  # the test certificate stays here
+    engine = PyMuPDFEngine()
+    try:
+        info = engine.open(str(path))
+        engine.run(info.doc_id, "annots.add", {"page": 0, "kind": "rect", "rect": (40, 40, 90, 90)})
+        engine.run(info.doc_id, "export.docx", {"path": str(workdir / "export.docx")})
+        engine.run(info.doc_id, "export.pptx", {"path": str(workdir / "export.pptx"), "dpi": 72})
+        identity = engine.run(
+            None,
+            "certify.create_id",
+            {"full_name": "Self Test", "passphrase": "self-test", "key_type": "ecdsa", "years": 1},
+        )
+        signed = workdir / "signed.pdf"
+        engine.run(
+            info.doc_id,
+            "certify.sign",
+            {"output": str(signed), "certificate": identity, "passphrase": "self-test"},
+        )
+        check = engine.open(str(signed))
+        signatures = engine.run(check.doc_id, "certify.list", {})
+        if not signatures or not signatures[0].intact:
+            raise RuntimeError("the signed test file didn't validate")
+        engine.run(None, "ocr.status", {})
+    finally:
+        engine.close_all()
+        if saved is None:
+            os.environ.pop("PDFCHAT_DATA_DIR", None)
+        else:
+            os.environ["PDFCHAT_DATA_DIR"] = saved
+    return {"operations": len(ops.OPERATIONS)}
+
+
 def _check_worker(path: Path, _workdir: Path) -> dict:
     from pdfchat.core.worker import EngineClient
 
@@ -111,8 +158,8 @@ def _check_gui(path: Path, workdir: Path, report: Path | None) -> dict:
     loop = QEventLoop()
     outcome: dict = {}
 
-    def opened(view) -> None:
-        view.page_rendered.connect(lambda _index: finish("view", view))
+    def opened(area) -> None:
+        area.view.page_rendered.connect(lambda _index: finish("view", area.view))
 
     def finish(key: str, value: object) -> None:
         outcome.setdefault(key, value)
@@ -131,7 +178,7 @@ def _check_gui(path: Path, workdir: Path, report: Path | None) -> dict:
             raise RuntimeError(f"could not open the PDF: {outcome['error']}")
         if "view" not in outcome:
             raise TimeoutError(f"no page appeared within {TIMEOUT_S} s")
-        image = outcome["view"].current_image()
+        image = outcome["view"].page_image(0)
         _require_ink(_qimage_ink(image), "page view")
         if report:
             window.grab().save(str(report.with_suffix(".png")))

@@ -166,3 +166,57 @@ class Toast(QLabel):
         self.raise_()
         self.show()
         self._timer.start(milliseconds)
+
+
+class NoticeBar(QFrame):
+    """A suggestion floating over the top of a document, with one action and a close button,
+    e.g. "This document looks scanned. [Recognize Text]"."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent, objectName="noticeBar")
+        self.hide()
+        self._icon = IconLabel("info", 16)
+        self._text = QLabel(objectName="noticeText")
+        self._action = QPushButton(objectName="accentButton")
+        self._action.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._action.clicked.connect(self._act)
+        close = QToolButton(autoRaise=True, toolTip="Dismiss")
+        close.setAccessibleName("Dismiss")
+        close.clicked.connect(self.hide)
+        self._close = close
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(12, 6, 6, 6)
+        layout.setSpacing(10)
+        layout.addWidget(self._icon)
+        layout.addWidget(self._text, 1)
+        layout.addWidget(self._action)
+        layout.addWidget(close)
+        self._callback: Callable[[], None] | None = None
+        current_theme().changed.connect(self._restyle)
+        self._restyle()
+
+    def show_notice(self, text: str, action: str, callback: Callable[[], None]) -> None:
+        self._text.setText(text)
+        self._action.setText(action)
+        self._callback = callback
+        self.adjustSize()
+        self.show()
+        self.raise_()
+
+    def _act(self) -> None:
+        self.hide()
+        if self._callback is not None:
+            self._callback()
+
+    def _restyle(self) -> None:
+        if not shiboken6.isValid(self):
+            return
+        theme = current_theme()
+        colors = theme.colors
+        self._close.setIcon(theme.icon("close"))
+        self.setStyleSheet(
+            f"QFrame#noticeBar {{ background: {colors.surface}; border-radius: 12px;"
+            f" border: 1px solid {colors.separator_strong}; }}"
+            f" QLabel#noticeText {{ color: {colors.text}; }}"
+            " QPushButton#accentButton { padding: 5px 14px; }"
+        )

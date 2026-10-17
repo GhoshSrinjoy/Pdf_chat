@@ -14,6 +14,7 @@ from PySide6.QtGui import QColor, QFontDatabase, QGuiApplication, QIcon, QPainte
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication
 
+from pdfchat.core.paths import cache_dir
 from pdfchat.ui.icons import ICONS
 
 
@@ -174,6 +175,25 @@ QPushButton {
 }
 QPushButton:hover { background: $hover_surface; }
 QPushButton:pressed { background: $pressed; }
+QPushButton:disabled { color: $secondary; background: transparent; border-color: $separator; }
+QCheckBox::indicator, QAbstractItemView::indicator, QRadioButton::indicator {
+    width: 14px; height: 14px; border: 1px solid $separator_strong; background: $surface;
+}
+QCheckBox::indicator, QAbstractItemView::indicator { border-radius: 4px; }
+QRadioButton::indicator { border-radius: 8px; }
+QCheckBox::indicator:hover, QAbstractItemView::indicator:hover,
+QRadioButton::indicator:hover { border-color: $accent; }
+QCheckBox::indicator:checked, QAbstractItemView::indicator:checked {
+    background: $accent; border-color: $accent; image: url($check_mark);
+}
+QCheckBox::indicator:indeterminate, QAbstractItemView::indicator:indeterminate {
+    background: $accent; border-color: $accent; image: url($dash_mark);
+}
+QRadioButton::indicator:checked {
+    background: $accent; border-color: $accent; image: url($dot_mark);
+}
+QCheckBox::indicator:disabled, QRadioButton::indicator:disabled { background: $hover; }
+QPushButton#accentButton:disabled { background: $pressed; color: $secondary; }
 QLineEdit {
     background: $surface; color: $text; border: 1px solid $separator_strong;
     border-radius: 7px; padding: 5px 8px; selection-background-color: $accent;
@@ -234,13 +254,20 @@ class Theme(QObject):
         self.app = app
         self.dark = False
         self.colors = LIGHT
+        self.mode = "system"
         app.setStyle("Fusion")
         _use_modern_font(app)
         app.styleHints().colorSchemeChanged.connect(self.apply)
         self.apply()
 
+    def set_mode(self, mode: str) -> None:
+        """``"system"`` (follow the system's light or dark setting), ``"light"`` or ``"dark"``."""
+        if mode != self.mode:
+            self.mode = mode
+            self.apply()
+
     def apply(self, *_args: object) -> None:
-        override = os.environ.get("PDFCHAT_THEME", "").lower()  # "light" or "dark"
+        override = os.environ.get("PDFCHAT_THEME", "").lower() or self.mode
         system_dark = self.app.styleHints().colorScheme() == Qt.ColorScheme.Dark
         self.dark = override == "dark" or (override != "light" and system_dark)
         self.colors = DARK if self.dark else LIGHT
@@ -249,7 +276,7 @@ class Theme(QObject):
             if accent.isValid():
                 self.colors = _with_accent(self.colors, accent)
         self.app.setPalette(build_palette(self.colors, self.dark))
-        self.app.setStyleSheet(STYLE_SHEET.substitute(asdict(self.colors)))
+        self.app.setStyleSheet(STYLE_SHEET.substitute(asdict(self.colors), **_marks()))
         self.changed.emit()
 
     def icon(self, name: str) -> QIcon:
@@ -278,6 +305,34 @@ class Theme(QObject):
         renderer.render(painter)
         painter.end()
         return pixmap
+
+
+MARKS = {
+    "check_mark": '<path d="M6 12.5l4 4 8-9" stroke-width="2.6"/>',
+    "dash_mark": '<path d="M7 12h10" stroke-width="2.6"/>',
+    "dot_mark": '<circle cx="12" cy="12" r="4" fill="#ffffff" stroke="none"/>',
+}
+"""White marks drawn on checked boxes and radio buttons (style sheets need image files)."""
+
+
+def _marks() -> dict[str, str]:
+    """Write the check, dash and dot images once and return their paths for the style sheet."""
+    folder = cache_dir() / "theme"
+    paths = {}
+    for name, body in MARKS.items():
+        path = folder / f"{name}.svg"
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+            f'stroke="#ffffff" stroke-linecap="round" stroke-linejoin="round">{body}</svg>'
+        )
+        try:
+            if not path.is_file() or path.read_text(encoding="utf-8") != svg:
+                folder.mkdir(parents=True, exist_ok=True)
+                path.write_text(svg, encoding="utf-8")
+        except OSError:  # no writable cache: checked boxes still show the accent color
+            pass
+        paths[name] = path.as_posix()
+    return paths
 
 
 def _with_accent(colors: Colors, accent: QColor) -> Colors:

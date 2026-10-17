@@ -53,8 +53,15 @@ def _run_gui(argv: list[str]) -> int:
     instance.files_received.connect(window.open_paths)
     app.file_open_requested.connect(lambda path: window.open_paths([path]))
     window.show()
-    # Start the engine process and open files once the window has painted.
-    defer(lambda: (engine.start(), window.open_paths(paths)))
+    # Start the engine process and open files once the window has painted; with no files
+    # given, reopen the ones that were open last time.
+    defer(
+        lambda: (
+            engine.start(),
+            window.open_paths(paths) if paths else window.restore_session(),
+            window.offer_recovery(),
+        )
+    )
     try:
         return app.exec()
     finally:

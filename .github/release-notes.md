@@ -1,3 +1,20 @@
+## What's in PDF Chat
+
+A PDF editor with AI chat built in, for Windows, Mac and Linux:
+
+- **Read:** tabs, thumbnails, bookmarks, search, one or two pages side by side, night and sepia
+  modes, full screen, split view; documents reopen where you left off.
+- **Comment:** highlights, notes, text boxes, drawing, shapes and stamps, with a comments list.
+- **Fill and sign:** fill forms, place your signature, create fillable forms, sign with a
+  digital certificate.
+- **Organize and edit:** reorder, rotate, insert, extract and split pages; combine files; edit
+  text; add watermarks, headers and footers.
+- **Convert:** export to Word, PowerPoint, Excel, images, text and more; create PDFs from images;
+  recognize text in scans.
+- **Protect:** passwords, real redaction, compression, and comparing two versions.
+- **Ask AI:** chat with your document using a local model or your own Claude or OpenAI key;
+  answers cite their pages.
+
 ## Download
 
 | Your computer | File |

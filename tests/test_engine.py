@@ -130,3 +130,29 @@ def check_document(engine, info, expect, name, problems):
     if info.page_count:
         engine.render(info.doc_id, 0, 0.5)
     engine.close(info.doc_id)
+
+
+def test_saving_again_after_more_edits_keeps_the_file_sound(engine, sample_pdf, tmp_path):
+    import shutil
+
+    import pymupdf
+
+    path = tmp_path / "saved-twice.pdf"
+    shutil.copy(sample_pdf, path)
+    info = engine.open(str(path))
+    for round_ in range(3):
+        engine.run(
+            info.doc_id,
+            "annots.add",
+            {"page": 0, "kind": "rect", "rect": (50, 50 + round_ * 60, 150, 90 + round_ * 60)},
+        )
+        engine.save(info.doc_id)
+    with pymupdf.open(path) as saved:
+        assert not saved.is_repaired, "the saved file should not need repairs"
+        assert len(list(saved[0].annots())) == 3
+    state = engine.undo(info.doc_id).state
+    assert state.dirty and state.can_undo
+    engine.save(info.doc_id)
+    with pymupdf.open(path) as saved:
+        assert not saved.is_repaired
+        assert len(list(saved[0].annots())) == 2

@@ -1,6 +1,7 @@
 import atexit
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -9,14 +10,45 @@ import pytest
 # Qt must use the offscreen platform before any QApplication exists, and nothing a test does
 # should touch the real user's settings, caches or logs (worker processes inherit these too).
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if sys.platform == "win32":  # the offscreen platform only looks in Qt's own font folder
+    os.environ.setdefault(
+        "QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+    )
 _USER_DIRS = Path(tempfile.mkdtemp(prefix="pdfchat-tests-"))
 atexit.register(shutil.rmtree, _USER_DIRS, ignore_errors=True)
 for _name in ("CONFIG", "DATA", "CACHE", "LOG"):
     os.environ[f"PDFCHAT_{_name}_DIR"] = str(_USER_DIRS / _name.lower())
+os.environ["OLLAMA_HOST"] = "http://127.0.0.1:9"  # nothing listens there, so no model server
 
+import keyring  # noqa: E402
 import pymupdf  # noqa: E402
+from keyring.backend import KeyringBackend  # noqa: E402
+from keyring.errors import PasswordDeleteError  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+class _MemoryKeyring(KeyringBackend):
+    """Keeps API keys in a dict, so no test reads or writes the real keychain."""
+
+    priority = 1
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._passwords: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service: str, username: str) -> str | None:
+        return self._passwords.get((service, username))
+
+    def set_password(self, service: str, username: str, password: str) -> None:
+        self._passwords[(service, username)] = password
+
+    def delete_password(self, service: str, username: str) -> None:
+        if self._passwords.pop((service, username), None) is None:
+            raise PasswordDeleteError(username)
+
+
+keyring.set_keyring(_MemoryKeyring())
 
 
 @pytest.fixture(scope="session")

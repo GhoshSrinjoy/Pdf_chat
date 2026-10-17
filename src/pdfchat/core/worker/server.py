@@ -16,7 +16,21 @@ from .shm import ShmImage, attach
 
 log = logging.getLogger(__name__)
 
-METHODS = frozenset({"open", "close", "render", "page_text", "outline"})
+METHODS = frozenset(
+    {
+        "open",
+        "close",
+        "render",
+        "page_text",
+        "outline",
+        "pages",
+        "run",
+        "undo",
+        "redo",
+        "edit_state",
+        "save",
+    }
+)
 
 
 def serve(conn: Connection, slot_names: list[str], slot_size: int, log_level: int) -> None:

@@ -15,8 +15,12 @@ class _Dispatcher(QObject):
         self.done.connect(self._call, Qt.ConnectionType.QueuedConnection)
 
     @Slot(object, object)
-    def _call(self, callback: Callable[[Future], None], future: Future) -> None:
-        callback(future)
+    def _call(self, holder: list[Callable[[Future], None]], future: Future) -> None:
+        if holder:
+            callback = holder.pop()
+            callback(future)
+        # The callback, and the widgets it refers to, are released here on the GUI thread;
+        # the future may be freed later on another thread, but no longer holds them.
 
 
 _dispatcher: _Dispatcher | None = None
@@ -33,9 +37,11 @@ def on_done(future: Future, callback: Callable[[Future], None]) -> None:
         _dispatcher = _Dispatcher()
     dispatcher = _dispatcher
 
+    holder = [callback]
+
     def deliver(done: Future) -> None:
         # RuntimeError: the app is shutting down and there is no GUI left to update.
         with contextlib.suppress(RuntimeError):
-            dispatcher.done.emit(callback, done)
+            dispatcher.done.emit(holder, done)
 
     future.add_done_callback(deliver)
