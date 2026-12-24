@@ -1338,8 +1338,8 @@ class MainWindow(QMainWindow):
             f"About {APP_NAME}",
             f"<h3>{APP_NAME} {__version__}</h3>"
             "<p>A PDF reader and editor with built-in AI chat.</p>"
-            "<p>Free software under the GNU Affero General Public License, version 3 or "
-            f'later. Source code: <a href="{SOURCE_URL}">{SOURCE_URL}</a></p>'
+            "<p>Free for noncommercial use under the PolyForm Noncommercial License 1.0.0. "
+            f'Source code: <a href="{SOURCE_URL}">{SOURCE_URL}</a></p>'
             f"<p>Built with Qt {qVersion()} (PySide6 {PySide6.__version__}) and PyMuPDF.</p>",
         )
 

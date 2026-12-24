@@ -3,7 +3,7 @@ name = "pdfchat"
 dynamic = ["version"]
 description = "Cross-platform PDF reader and editor with built-in AI chat"
 readme = "README.md"
-license = "AGPL-3.0-or-later"
+license = "PolyForm-Noncommercial-1.0.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Srinjoy Ghosh" }]
 requires-python = ">=3.12"

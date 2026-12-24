@@ -1,28 +1,121 @@
 <p align="center">
-  <img src="packaging/icons/pdfchat.png" width="112" alt="PDF Chat app icon">
+  <img src="packaging/icons/pdfchat.png" width="120" alt="PDF Chat app icon">
 </p>
 
 <h1 align="center">PDF Chat</h1>
 
 <p align="center">
-  A fast, good-looking PDF editor for Windows, Mac and Linux, with AI chat built in.<br>
-  Free and open source.
+  <b>Ask your PDF a question. Then edit it, sign it and send it.</b><br>
+  One fast desktop app for Windows, Mac and Linux, with AI that can run entirely on your computer.
 </p>
 
 <p align="center">
-  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases/latest/download/PDF-Chat-windows-x64-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows-0a84ff?style=for-the-badge"></a>
-  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases/latest/download/PDF-Chat-macos-arm64.dmg"><img alt="Download for Mac with Apple silicon" src="https://img.shields.io/badge/Download-Mac%20(Apple%20silicon)-0a84ff?style=for-the-badge"></a>
-  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases/latest/download/PDF-Chat-macos-x64.dmg"><img alt="Download for Mac with Intel" src="https://img.shields.io/badge/Download-Mac%20(Intel)-0a84ff?style=for-the-badge"></a>
-  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases/latest/download/PDF-Chat-linux-x86_64.AppImage"><img alt="Download for Linux" src="https://img.shields.io/badge/Download-Linux-0a84ff?style=for-the-badge"></a>
+  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases/latest/download/PDF-Chat-windows-x64-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/Windows-0a84ff?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iI2ZmZiIgZD0iTTAgMGgxMS40djExLjRIMHpNMTIuNiAwSDI0djExLjRIMTIuNnpNMCAxMi42aDExLjRWMjRIMHpNMTIuNiAxMi42SDI0VjI0SDEyLjZ6Ii8%2BPC9zdmc%2B&logoColor=white"></a>
+  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases/latest/download/PDF-Chat-macos-arm64.dmg"><img alt="Download for Mac with Apple silicon" src="https://img.shields.io/badge/Mac%20%C2%B7%20Apple%20silicon-0a84ff?style=for-the-badge&logo=apple&logoColor=white"></a>
+  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases/latest/download/PDF-Chat-macos-x64.dmg"><img alt="Download for Mac with Intel" src="https://img.shields.io/badge/Mac%20%C2%B7%20Intel-0a84ff?style=for-the-badge&logo=apple&logoColor=white"></a>
+  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases/latest/download/PDF-Chat-linux-x86_64.AppImage"><img alt="Download for Linux" src="https://img.shields.io/badge/Linux-0a84ff?style=for-the-badge&logo=linux&logoColor=white"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases"><img alt="Latest version" src="https://img.shields.io/github/v/release/GhoshSrinjoy/Llama3_pdf_chat?label=version"></a>
   <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/actions/workflows/ci.yml"><img alt="Build status" src="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-blue"></a>
+  <a href="https://www.python.org/"><img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-3776ab?logo=python&logoColor=white"></a>
+  <a href="https://doc.qt.io/qtforpython-6/"><img alt="Built with Qt 6" src="https://img.shields.io/badge/Qt%206-PySide6-41cd52?logo=qt&logoColor=white"></a>
+  <a href="#everything-it-does"><img alt="23 tools" src="https://img.shields.io/badge/tools-23-7c5cff"></a>
+  <a href="#privacy"><img alt="Works offline" src="https://img.shields.io/badge/works-offline-2ea44f"></a>
+  <a href="#pick-the-ai-you-trust"><img alt="AI: local or online" src="https://img.shields.io/badge/AI-local%20or%20online-ff6a3d"></a>
+  <a href="LICENSE"><img alt="License: PolyForm Noncommercial 1.0.0" src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-555"></a>
 </p>
 
-![PDF Chat showing a report with the tools on the left and AI chat on the right](docs/images/document-light.png)
+<p align="center">
+  <a href="#why-youll-like-it">Why you'll like it</a> ·
+  <a href="#everything-it-does">Features</a> ·
+  <a href="#pick-the-ai-you-trust">AI</a> ·
+  <a href="#what-others-charge-for">Compare</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#for-developers">Developers</a>
+</p>
+
+![PDF Chat answering a question about a report, with links to the pages it used, then organizing pages and switching to dark mode](docs/images/demo.gif)
+
+<p align="center"><sub>Recorded in the app. The built-in local model reads the PDF, answers, and links every page it used. Nothing leaves the computer.</sub></p>
+
+## Why you'll like it
+
+<table>
+  <tr>
+    <td width="28%"><b>⚡ It's fast</b></td>
+    <td>The first page is on screen about 0.8 seconds after launch, and a 1,200-page PDF opens in about 22 milliseconds.</td>
+  </tr>
+  <tr>
+    <td width="28%"><b>💬 Answers you can check</b></td>
+    <td>Answers link to the pages they came from. Click one and you're there.</td>
+  </tr>
+  <tr>
+    <td width="28%"><b>🔒 Private by default</b></td>
+    <td>It works offline, with no account. A document only leaves your computer when you ask an online AI about it, and the app asks you first.</td>
+  </tr>
+  <tr>
+    <td width="28%"><b>🧰 23 tools in one window</b></td>
+    <td>Read, comment, edit, fill, sign, convert, compare, compress and protect, without switching apps.</td>
+  </tr>
+  <tr>
+    <td width="28%"><b>🛟 Hard to crash</b></td>
+    <td>The PDF engine runs in a process of its own, so a damaged file can't take the window down with it.</td>
+  </tr>
+</table>
+
+## Everything it does
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><h3>📖 Read</h3>Tabs, thumbnails, bookmarks and search with a results list. One or two pages side by side, split view, full screen, night and sepia pages. Every document reopens where you left off.</td>
+    <td width="33%" valign="top"><h3>🖍️ Comment</h3>Highlights, sticky notes, text boxes, drawing, shapes and arrows. Dated "Approved" stamps or your own image. One list to review, recolor or delete them all.</td>
+    <td width="33%" valign="top"><h3>✍️ Fill and sign</h3>Fill in forms, or type and tick on a flat one. Draw, type or import your signature once. Sign with a digital certificate, and check the signatures in a document.</td>
+  </tr>
+  <tr>
+    <td valign="top"><h3>🗂️ Organize and edit</h3>Drag pages to reorder them; rotate, insert, extract, replace or split. Edit existing text. Add text, pictures, links, watermarks, page numbers and Bates numbers.</td>
+    <td valign="top"><h3>🔁 Convert and extract</h3>Export to Word, PowerPoint, Excel, images, Markdown, HTML or RTF. Pull tables out as Excel or CSV and pictures in their original format. Make scans searchable.</td>
+    <td valign="top"><h3>🛡️ Protect and share</h3>Passwords and permissions, redaction that really removes the text, and hidden-data removal. Compress large files, compare two versions, measure distances and areas.</td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td><img src="docs/images/chat-light.png" alt="An answer about a report, with links to the pages it came from"></td>
+    <td><img src="docs/images/document-dark.png" alt="Dark mode with the comments list"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/organize-light.png" alt="Organizing pages by dragging"></td>
+    <td><img src="docs/images/form-light.png" alt="Preparing a fillable form"></td>
+  </tr>
+</table>
+
+## Pick the AI you trust
+
+| | What you need | Where your document goes |
+| --- | --- | --- |
+| **Built-in local model** | One click in the app. It picks a model that suits your computer (1.3 to 14.4 GB) and uses your graphics card when that's faster. | Nowhere. It stays on your computer. |
+| **[Ollama](https://ollama.com)** | Any chat model you already have there. | Nowhere. It stays on your computer. |
+| **API key** | Your own Claude or OpenAI key, or any server that speaks OpenAI's protocol. | To that service, after you agree. |
+| **ChatGPT plan** (preview) | Sign in with your browser, no key needed. | To OpenAI, after you agree. |
+
+Select a sentence and ask about just that, get a summary in one click, and read equations typeset
+the way they should be.
+
+## What others charge for
+
+| | PDF Chat | Adobe Acrobat | Foxit | PDF-XChange |
+| --- | :---: | :---: | :---: | :---: |
+| Edit the text that's already there | ✅ | paid | paid | paid |
+| Redact so the text is really gone | ✅ | paid | paid | paid |
+| Combine, split and reorder pages | ✅ | paid | paid | paid |
+| Turn a PDF into Word, Excel or PowerPoint | ✅ | paid | paid | paid |
+| Compare two versions | ✅ | paid | paid | paid |
+| Find form fields automatically | ✅ | paid | paid | paid |
+| Make scans searchable | ✅ | paid | paid | ✅ |
+
+Checked in October 2026 against the makers' own pages and reviews. The full list, with every app
+and its sources, is in [docs/FEATURES.md](docs/FEATURES.md).
 
 ## Install
 
@@ -45,69 +138,6 @@ desktop, install `libxcb-cursor0` (`sudo apt install libxcb-cursor0`).
 Every download is also listed on the
 [Releases page](https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases).
 
-## What it does
-
-**Read**
-- Tabs, page thumbnails, bookmarks and search with a results list.
-- Scroll continuously or one page at a time, one or two pages side by side, with or without a
-  cover page.
-- Night and sepia page colors that leave photos alone, full screen, read mode and split view.
-- Back and forward after following links, and every document reopens where you left off.
-
-**Comment and mark up**
-- Highlight, underline, strike through, sticky notes, text boxes, drawing, shapes and arrows.
-- Stamps, including your own images and dated "Approved" stamps.
-- A comments list to review, recolor or delete everything at once.
-
-**Fill and sign**
-- Fill in forms, or click anywhere to type, tick or cross on a flat form.
-- Draw, type or import your signature once and place it with a click.
-- Turn any PDF into a fillable form; fields can be found automatically.
-- Sign with a digital certificate (.pfx or .p12), and check the signatures in a document.
-
-**Organize and edit**
-- Drag pages to reorder them; rotate, delete, insert, extract, replace or split pages.
-- Combine PDFs and images into one file.
-- Edit existing text; add text, pictures and links; add watermarks, headers and footers, page
-  numbers and Bates numbers.
-
-**Convert**
-- Export to Word, PowerPoint, Excel, images, text, Markdown, HTML or RTF.
-- Create PDFs from images, text files or blank pages.
-- Recognize text in scanned pages so you can search and copy it. The recognition engine is an
-  optional add-on that installs with one click from inside the app and uses your graphics card
-  when it can (Apple silicon, any Windows graphics card, NVIDIA on Linux), or the processor.
-
-**Protect and share**
-- Passwords and permissions, redaction that really removes text, and removing hidden data.
-- Compress large files, compare two versions side by side, measure distances and areas, and
-  print with a preview.
-
-**Ask AI**
-- Chat with your document; answers cite the pages they come from.
-- Use a free local model with [Ollama](https://ollama.com), or your own Claude or OpenAI API key.
-- Select text and ask to explain it, or get a summary in one click.
-
-It stays quick with big files: a 1,200-page PDF opens instantly, and a damaged PDF can't crash
-the window.
-
-<table>
-  <tr>
-    <td><img src="docs/images/document-dark.png" alt="Dark mode with the comments list"></td>
-    <td><img src="docs/images/organize-light.png" alt="Organizing pages by dragging"></td>
-  </tr>
-  <tr>
-    <td><img src="docs/images/form-light.png" alt="Preparing a fillable form"></td>
-    <td><img src="docs/images/two-pages-night.png" alt="Two pages side by side in night mode"></td>
-  </tr>
-</table>
-
-## Coming next
-
-- Sign in with your ChatGPT or GitHub Copilot account instead of using an API key.
-- Smarter table export for tables without ruled lines, using your graphics card when you have one.
-- Signed installers, so Windows and macOS stop asking you to confirm the first launch.
-
 ## Privacy
 
 PDF Chat runs on your computer and works offline. A document only leaves your computer when you
@@ -115,7 +145,20 @@ ask an online AI service about it, and the app asks before sending a document to
 first time. With a local model, nothing leaves your computer at all. API keys are kept in your
 system's keychain.
 
+## Coming next
+
+- Sign in with a GitHub Copilot plan.
+- Smarter table export for tables without ruled lines, using your graphics card when you have one.
+- Signed installers, so Windows and macOS stop asking you to confirm the first launch.
+
 ## For developers
+
+| Measured on the packaged Windows build, October 2026 | |
+| --- | --- |
+| Launch to first page | about 0.8 s (1.8 s when nothing is cached yet) |
+| Open a 1,200-page PDF and read every page size | about 22 ms |
+| Render a simple page at 150% | about 4 ms |
+| Memory with that 1,200-page PDF open | about 95 MB |
 
 <details>
 <summary>Run from source, use the command-line tools, build the apps</summary>
@@ -168,4 +211,18 @@ Architecture, decisions and the roadmap: [docs/ARCHITECTURE.md](docs/ARCHITECTUR
 
 ## License
 
-GNU Affero General Public License v3.0 or later; see [LICENSE](LICENSE).
+PDF Chat is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE). It's free
+for personal projects, study and research, and for charities, schools and public institutions. To
+use it in a business or a paid product, ask for a commercial license: open an issue or contact
+[@GhoshSrinjoy](https://github.com/GhoshSrinjoy).
+
+Versions up to 0.1.2 came out under AGPL-3.0-or-later and stay under it. The libraries PDF Chat is
+built on keep their own licenses; its PDF engine, [PyMuPDF](https://pymupdf.readthedocs.io), comes
+under AGPL-3.0 or a commercial license from Artifex.
+
+---
+
+<p align="center">
+  Made by <a href="https://ghoshsrinjoy.github.io/">Srinjoy Ghosh</a>. More projects and machine learning you can play with:
+  <a href="https://ghoshsrinjoy.github.io/">ghoshsrinjoy.github.io</a>
+</p>
