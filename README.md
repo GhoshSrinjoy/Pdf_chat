@@ -10,14 +10,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases/latest/download/PDF-Chat-windows-x64-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/Windows-0a84ff?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iI2ZmZiIgZD0iTTAgMGgxMS40djExLjRIMHpNMTIuNiAwSDI0djExLjRIMTIuNnpNMCAxMi42aDExLjRWMjRIMHpNMTIuNiAxMi42SDI0VjI0SDEyLjZ6Ii8%2BPC9zdmc%2B&logoColor=white"></a>
-  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases/latest/download/PDF-Chat-macos-arm64.dmg"><img alt="Download for Mac with Apple silicon" src="https://img.shields.io/badge/Mac%20%C2%B7%20Apple%20silicon-0a84ff?style=for-the-badge&logo=apple&logoColor=white"></a>
-  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases/latest/download/PDF-Chat-macos-x64.dmg"><img alt="Download for Mac with Intel" src="https://img.shields.io/badge/Mac%20%C2%B7%20Intel-0a84ff?style=for-the-badge&logo=apple&logoColor=white"></a>
-  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases/latest/download/PDF-Chat-linux-x86_64.AppImage"><img alt="Download for Linux" src="https://img.shields.io/badge/Linux-0a84ff?style=for-the-badge&logo=linux&logoColor=white"></a>
+  <a href="https://github.com/GhoshSrinjoy/Pdf_chat/releases/latest/download/PDF-Chat-windows-x64-setup.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/Windows-0a84ff?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI%2BPHBhdGggZmlsbD0iI2ZmZiIgZD0iTTAgMGgxMS40djExLjRIMHpNMTIuNiAwSDI0djExLjRIMTIuNnpNMCAxMi42aDExLjRWMjRIMHpNMTIuNiAxMi42SDI0VjI0SDEyLjZ6Ii8%2BPC9zdmc%2B&logoColor=white"></a>
+  <a href="https://github.com/GhoshSrinjoy/Pdf_chat/releases/latest/download/PDF-Chat-macos-arm64.dmg"><img alt="Download for Mac with Apple silicon" src="https://img.shields.io/badge/Mac%20%C2%B7%20Apple%20silicon-0a84ff?style=for-the-badge&logo=apple&logoColor=white"></a>
+  <a href="https://github.com/GhoshSrinjoy/Pdf_chat/releases/latest/download/PDF-Chat-macos-x64.dmg"><img alt="Download for Mac with Intel" src="https://img.shields.io/badge/Mac%20%C2%B7%20Intel-0a84ff?style=for-the-badge&logo=apple&logoColor=white"></a>
+  <a href="https://github.com/GhoshSrinjoy/Pdf_chat/releases/latest/download/PDF-Chat-linux-x86_64.AppImage"><img alt="Download for Linux" src="https://img.shields.io/badge/Linux-0a84ff?style=for-the-badge&logo=linux&logoColor=white"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/actions/workflows/ci.yml"><img alt="Build status" src="https://github.com/GhoshSrinjoy/Llama3_pdf_chat/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/GhoshSrinjoy/Pdf_chat/actions/workflows/ci.yml"><img alt="Build status" src="https://github.com/GhoshSrinjoy/Pdf_chat/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://www.python.org/"><img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-3776ab?logo=python&logoColor=white"></a>
   <a href="https://doc.qt.io/qtforpython-6/"><img alt="Built with Qt 6" src="https://img.shields.io/badge/Qt%206-PySide6-41cd52?logo=qt&logoColor=white"></a>
   <a href="#everything-it-does"><img alt="23 tools" src="https://img.shields.io/badge/tools-23-7c5cff"></a>
@@ -122,7 +122,7 @@ and its sources, is in [docs/FEATURES.md](docs/FEATURES.md).
 **Windows 10 or 11.** Download the installer and run it. Because the app isn't code-signed yet,
 Windows may say "Windows protected your PC": click **More info → Run anyway**. Prefer not to
 install anything? Use the
-[portable zip](https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases/latest/download/PDF-Chat-windows-x64.zip)
+[portable zip](https://github.com/GhoshSrinjoy/Pdf_chat/releases/latest/download/PDF-Chat-windows-x64.zip)
 instead.
 
 **Mac (macOS 14 or later).** Pick the download that matches your Mac's chip (Apple menu →
@@ -136,7 +136,7 @@ right-click it → **Properties → Permissions → Allow executing as a program
 desktop, install `libxcb-cursor0` (`sudo apt install libxcb-cursor0`).
 
 Every download is also listed on the
-[Releases page](https://github.com/GhoshSrinjoy/Llama3_pdf_chat/releases).
+[Releases page](https://github.com/GhoshSrinjoy/Pdf_chat/releases).
 
 ## Privacy
 
@@ -166,8 +166,8 @@ system's keychain.
 You need [uv](https://docs.astral.sh/uv/); it installs Python 3.12 for you.
 
 ```sh
-git clone https://github.com/GhoshSrinjoy/Llama3_pdf_chat
-cd Llama3_pdf_chat
+git clone https://github.com/GhoshSrinjoy/Pdf_chat
+cd Pdf_chat
 uv sync
 uv run pdfchat              # the desktop app
 uv run pdfchat-cli --help   # the command-line tools

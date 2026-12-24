@@ -26,7 +26,7 @@ dependencies = [
 ]
 
 [project.urls]
-Source = "https://github.com/GhoshSrinjoy/Llama3_pdf_chat"
+Source = "https://github.com/GhoshSrinjoy/Pdf_chat"
 
 [project.scripts]
 pdfchat-cli = "pdfchat.cli:main"

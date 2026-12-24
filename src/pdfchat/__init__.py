@@ -4,4 +4,4 @@ __version__ = "0.1.2"
 
 APP_NAME = "PDF Chat"
 APP_ID = "pdfchat"
-SOURCE_URL = "https://github.com/GhoshSrinjoy/Llama3_pdf_chat"
+SOURCE_URL = "https://github.com/GhoshSrinjoy/Pdf_chat"
